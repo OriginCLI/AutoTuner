@@ -231,6 +231,9 @@
         "HANG",
         "DRIVER_RESET_SUSPECTED",
         "INVALID_OUTPUT",
+        "SERVER_READINESS_FAILED",
+        "SERVER_REQUEST_FAILED",
+        "CONTEXT_VALIDATION_FAILED",
         "THERMAL_INVALIDATION",
         "MEASUREMENT_INVALID",
         "CANCELLED"
@@ -295,6 +298,15 @@
       ],
       "title": "GpuDevice",
       "type": "object"
+    },
+    "GpuMemoryUsageScope": {
+      "description": "Process ownership of local/non-local WDDM usage fields.",
+      "enum": [
+        "CALLING_PROCESS",
+        "TARGET_PROCESS"
+      ],
+      "title": "GpuMemoryUsageScope",
+      "type": "string"
     },
     "JsonValue": {},
     "MeasurementStatistics": {
@@ -404,6 +416,105 @@
         "metadata"
       ],
       "title": "ModelArtifactIdentity",
+      "type": "object"
+    },
+    "NativeServerTiming": {
+      "additionalProperties": false,
+      "description": "Timing facts reported by llama-server, kept separate from wall-clock timing.",
+      "properties": {
+        "cached_prompt_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cached Prompt Tokens"
+        },
+        "decode_tokens_per_second": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Decode Tokens Per Second"
+        },
+        "generated_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Generated Tokens"
+        },
+        "generation_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Generation Ms"
+        },
+        "prefill_tokens_per_second": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prefill Tokens Per Second"
+        },
+        "prompt_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompt Ms"
+        },
+        "prompt_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompt Tokens"
+        }
+      },
+      "title": "NativeServerTiming",
       "type": "object"
     },
     "OperatingSystemIdentity": {
@@ -638,6 +749,58 @@
       "additionalProperties": false,
       "description": "Peak resource use and raw normalized telemetry for a trial.",
       "properties": {
+        "minimum_local_gpu_memory_budget_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minimum Local Gpu Memory Budget Bytes"
+        },
+        "minimum_non_local_gpu_memory_budget_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minimum Non Local Gpu Memory Budget Bytes"
+        },
+        "peak_local_gpu_memory_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Peak Local Gpu Memory Bytes"
+        },
+        "peak_non_local_gpu_memory_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Peak Non Local Gpu Memory Bytes"
+        },
         "peak_ram_bytes": {
           "anyOf": [
             {
@@ -732,10 +895,520 @@
       "title": "RuntimeIdentity",
       "type": "object"
     },
+    "ServerStreamMeasurement": {
+      "additionalProperties": false,
+      "description": "One externally timed streaming request plus optional native server timing.",
+      "properties": {
+        "completed_at": {
+          "format": "date-time",
+          "title": "Completed At",
+          "type": "string"
+        },
+        "first_content_at": {
+          "format": "date-time",
+          "title": "First Content At",
+          "type": "string"
+        },
+        "generated_content_events": {
+          "minimum": 1,
+          "title": "Generated Content Events",
+          "type": "integer"
+        },
+        "generated_text_characters": {
+          "minimum": 1,
+          "title": "Generated Text Characters",
+          "type": "integer"
+        },
+        "generated_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Generated Tokens"
+        },
+        "generation_duration_ms": {
+          "minimum": 0,
+          "title": "Generation Duration Ms",
+          "type": "number"
+        },
+        "native_timing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NativeServerTiming"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "prompt_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompt Tokens"
+        },
+        "request_started_at": {
+          "format": "date-time",
+          "title": "Request Started At",
+          "type": "string"
+        },
+        "timing_boundary": {
+          "minLength": 1,
+          "title": "Timing Boundary",
+          "type": "string"
+        },
+        "ttft_ms": {
+          "minimum": 0,
+          "title": "Ttft Ms",
+          "type": "number"
+        },
+        "wall_clock_decode_tokens": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wall Clock Decode Tokens"
+        },
+        "wall_clock_decode_tokens_per_second": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wall Clock Decode Tokens Per Second"
+        }
+      },
+      "required": [
+        "request_started_at",
+        "first_content_at",
+        "completed_at",
+        "ttft_ms",
+        "generation_duration_ms",
+        "generated_content_events",
+        "generated_text_characters",
+        "timing_boundary"
+      ],
+      "title": "ServerStreamMeasurement",
+      "type": "object"
+    },
+    "ServerValidationStatus": {
+      "description": "Lifecycle of the complementary llama-server workload phase.",
+      "enum": [
+        "SUCCEEDED",
+        "FAILED",
+        "UNAVAILABLE"
+      ],
+      "title": "ServerValidationStatus",
+      "type": "string"
+    },
+    "ServerWorkloadValidation": {
+      "additionalProperties": false,
+      "description": "Applied context and request evidence from the llama-server phase.",
+      "properties": {
+        "applied_context_tokens": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Applied Context Tokens"
+        },
+        "context_validation_succeeded": {
+          "default": false,
+          "title": "Context Validation Succeeded",
+          "type": "boolean"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "measurements": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ServerStreamMeasurement"
+          },
+          "title": "Measurements",
+          "type": "array"
+        },
+        "observed_generation_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observed Generation Tokens"
+        },
+        "observed_prompt_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observed Prompt Tokens"
+        },
+        "readiness_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Readiness Ms"
+        },
+        "reported_context_tokens": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reported Context Tokens"
+        },
+        "request_succeeded": {
+          "default": false,
+          "title": "Request Succeeded",
+          "type": "boolean"
+        },
+        "requested_context_tokens": {
+          "exclusiveMinimum": 0,
+          "title": "Requested Context Tokens",
+          "type": "integer"
+        },
+        "requested_generation_tokens": {
+          "exclusiveMinimum": 0,
+          "title": "Requested Generation Tokens",
+          "type": "integer"
+        },
+        "requested_prompt_tokens": {
+          "exclusiveMinimum": 0,
+          "title": "Requested Prompt Tokens",
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/ServerValidationStatus"
+        }
+      },
+      "required": [
+        "status",
+        "requested_context_tokens",
+        "requested_prompt_tokens",
+        "requested_generation_tokens"
+      ],
+      "title": "ServerWorkloadValidation",
+      "type": "object"
+    },
+    "SpillDiagnosis": {
+      "additionalProperties": false,
+      "description": "Observed facts kept separate from an optional derived spill diagnosis.",
+      "properties": {
+        "derived": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpillDiagnosisClassification"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "observed": {
+          "$ref": "#/$defs/SpillObservedFacts"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "observed",
+        "reason"
+      ],
+      "title": "SpillDiagnosis",
+      "type": "object"
+    },
+    "SpillDiagnosisClassification": {
+      "description": "Conservative diagnoses derived from observed measurements.",
+      "enum": [
+        "PROBABLE_SHARED_MEMORY_SPILL"
+      ],
+      "title": "SpillDiagnosisClassification",
+      "type": "string"
+    },
+    "SpillObservedFacts": {
+      "additionalProperties": false,
+      "description": "Measurements and thresholds used by the spill classifier.",
+      "properties": {
+        "adapter_luid": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Adapter Luid"
+        },
+        "benchmark_decode_tokens_per_second": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Benchmark Decode Tokens Per Second"
+        },
+        "local_pressure_ratio": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Local Pressure Ratio"
+        },
+        "local_pressure_threshold": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Local Pressure Threshold",
+          "type": "number"
+        },
+        "minimum_local_budget_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minimum Local Budget Bytes"
+        },
+        "non_local_growth_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Non Local Growth Bytes"
+        },
+        "non_local_growth_threshold_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Non Local Growth Threshold Bytes"
+        },
+        "non_local_initial_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Non Local Initial Bytes"
+        },
+        "non_local_peak_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Non Local Peak Bytes"
+        },
+        "peak_local_usage_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Peak Local Usage Bytes"
+        },
+        "process_id": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Process Id"
+        },
+        "server_decode_tokens_per_second": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Server Decode Tokens Per Second"
+        },
+        "telemetry_phase": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TelemetryPhase"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "throughput_ratio": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Throughput Ratio"
+        },
+        "throughput_ratio_threshold": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Throughput Ratio Threshold",
+          "type": "number"
+        }
+      },
+      "required": [
+        "local_pressure_threshold",
+        "throughput_ratio_threshold"
+      ],
+      "title": "SpillObservedFacts",
+      "type": "object"
+    },
+    "TelemetryPhase": {
+      "description": "Measurement phase that produced one telemetry sample.",
+      "enum": [
+        "LLAMA_BENCH",
+        "LLAMA_SERVER_REQUEST"
+      ],
+      "title": "TelemetryPhase",
+      "type": "string"
+    },
     "TelemetrySample": {
       "additionalProperties": false,
       "description": "One normalized resource sample captured during a trial.",
       "properties": {
+        "adapter_luid": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Adapter Luid"
+        },
         "gpu_index": {
           "anyOf": [
             {
@@ -748,6 +1421,30 @@
           ],
           "default": null,
           "title": "Gpu Index"
+        },
+        "gpu_memory_process_id": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gpu Memory Process Id"
+        },
+        "gpu_memory_usage_scope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GpuMemoryUsageScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "gpu_memory_used_bytes": {
           "anyOf": [
@@ -789,6 +1486,58 @@
           "default": null,
           "title": "Graphics Clock Mhz"
         },
+        "local_available_for_reservation_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Local Available For Reservation Bytes"
+        },
+        "local_current_reservation_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Local Current Reservation Bytes"
+        },
+        "local_memory_budget_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Local Memory Budget Bytes"
+        },
+        "local_memory_usage_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Local Memory Usage Bytes"
+        },
         "memory_clock_mhz": {
           "anyOf": [
             {
@@ -801,6 +1550,71 @@
           ],
           "default": null,
           "title": "Memory Clock Mhz"
+        },
+        "non_local_available_for_reservation_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Non Local Available For Reservation Bytes"
+        },
+        "non_local_current_reservation_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Non Local Current Reservation Bytes"
+        },
+        "non_local_memory_budget_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Non Local Memory Budget Bytes"
+        },
+        "non_local_memory_usage_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Non Local Memory Usage Bytes"
+        },
+        "physical_dedicated_memory_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Physical Dedicated Memory Bytes"
         },
         "power_watts": {
           "anyOf": [
@@ -853,6 +1667,25 @@
           ],
           "default": null,
           "title": "System Ram Used Bytes"
+        },
+        "telemetry_phase": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TelemetryPhase"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "telemetry_sources": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Telemetry Sources",
+          "type": "array"
         },
         "temperature_c": {
           "anyOf": [
@@ -1097,6 +1930,14 @@
       ],
       "default": null
     },
+    "processes": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ProcessEvidence"
+      },
+      "title": "Processes",
+      "type": "array"
+    },
     "repetition_metrics": {
       "default": [],
       "items": {
@@ -1131,6 +1972,28 @@
       "minimum": 0,
       "title": "Sequence Number",
       "type": "integer"
+    },
+    "server_validation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ServerWorkloadValidation"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "spill_diagnosis": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SpillDiagnosis"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "started_at": {
       "anyOf": [

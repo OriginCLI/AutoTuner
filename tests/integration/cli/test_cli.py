@@ -5,7 +5,7 @@ import struct
 from pathlib import Path
 from typing import cast
 
-from tests.factories import make_trial
+from tests.factories import make_real_trial
 from typer.testing import CliRunner
 
 from local_ai_autotuner.adapters.fake.demo import create_demo_spec
@@ -15,7 +15,7 @@ from local_ai_autotuner.application.baseline import BaselineConfiguration
 from local_ai_autotuner.application.models import RuntimeExecutables
 from local_ai_autotuner.application.service import ApplicationService
 from local_ai_autotuner.cli.app import create_cli
-from local_ai_autotuner.domain.trials import TrialRecord, TrialStatus
+from local_ai_autotuner.domain.trials import TrialRecord
 from local_ai_autotuner.telemetry.providers import NullTelemetryProvider
 
 
@@ -73,7 +73,10 @@ def test_inspect_returns_actionable_error_for_missing_model(tmp_path: Path) -> N
 def _probe(runtime: Path) -> LlamaCppRuntimeProbe:
     return LlamaCppRuntimeProbe(
         directory=runtime,
-        binaries=LlamaCppBinaries(bench=runtime / "llama-bench.exe"),
+        binaries=LlamaCppBinaries(
+            bench=runtime / "llama-bench.exe",
+            server=runtime / "llama-server.exe",
+        ),
         help_exit_code=0,
         help_text="--output <json|jsonl> --list-devices",
         supported_output_formats=("json", "jsonl"),
@@ -142,7 +145,7 @@ def test_baseline_refuses_real_execution_without_deliberate_opt_in(tmp_path: Pat
 
 
 def test_baseline_runs_through_application_service_and_renders_metrics(tmp_path: Path) -> None:
-    stub = StubBaselineService(make_trial(status=TrialStatus.SUCCEEDED))
+    stub = StubBaselineService(make_real_trial())
     configurations: list[BaselineConfiguration] = []
     runtime = tmp_path / "runtime"
     database = tmp_path / "chosen.db"
@@ -175,7 +178,15 @@ def test_baseline_runs_through_application_service_and_renders_metrics(tmp_path:
     assert "Trial 0 / Native Baseline" in result.output
     assert "Prefill: 920.25 tokens/s" in result.output
     assert "Decode: 55.50 tokens/s" in result.output
-    assert "Shared GPU memory telemetry: unavailable" in result.output
+    assert "llama-bench: SUCCEEDED" in result.output
+    assert "llama-server: SUCCEEDED" in result.output
+    assert "Required context: 8192 tokens — validated" in result.output
+    assert "TTFT: 40.00 ms" in result.output
+    assert "Local GPU memory: 20.00 GiB / 22.00 GiB" in result.output
+    assert "Shared/non-local GPU memory: 3.00 GiB / 31.00 GiB" in result.output
+    assert "RAM: 3.00 GiB" in result.output
+    assert "Temperature: 63.0 C" in result.output
+    assert "Warnings: none" in result.output
     assert configurations == [
         BaselineConfiguration(
             model_path=tmp_path / "model.gguf",
@@ -188,7 +199,7 @@ def test_baseline_runs_through_application_service_and_renders_metrics(tmp_path:
 
 
 def test_baseline_json_output_is_a_complete_persisted_trial_record(tmp_path: Path) -> None:
-    trial = make_trial(status=TrialStatus.SUCCEEDED)
+    trial = make_real_trial()
     stub = StubBaselineService(trial)
 
     async def factory(configuration: BaselineConfiguration):  # type: ignore[no-untyped-def]

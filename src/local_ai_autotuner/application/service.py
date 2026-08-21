@@ -165,8 +165,14 @@ class ApplicationService:
                     "repetition_metrics": outcome.repetition_metrics,
                     "statistics": outcome.statistics,
                     "resources": outcome.resources,
+                    "spill_diagnosis": outcome.spill_diagnosis,
+                    "server_validation": outcome.server_validation,
                     "failure": outcome.failure,
                     "process": ProcessEvidence.model_validate(outcome.process.model_dump()),
+                    "processes": tuple(
+                        ProcessEvidence.model_validate(process.model_dump())
+                        for process in outcome.processes
+                    ),
                 }
             )
         except Exception as exc:

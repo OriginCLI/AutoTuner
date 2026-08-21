@@ -27,6 +27,10 @@ from local_ai_autotuner.domain.trials import (
     PerformanceMetrics,
     ProcessEvidence,
     ResourceUsage,
+    ServerStreamMeasurement,
+    ServerValidationStatus,
+    ServerWorkloadValidation,
+    TelemetrySample,
     TrialFailure,
     TrialRecord,
     TrialStatus,
@@ -185,6 +189,9 @@ def test_failure_taxonomy_matches_the_source_contract() -> None:
         FailureClassification.HANG,
         FailureClassification.DRIVER_RESET_SUSPECTED,
         FailureClassification.INVALID_OUTPUT,
+        FailureClassification.SERVER_READINESS_FAILED,
+        FailureClassification.SERVER_REQUEST_FAILED,
+        FailureClassification.CONTEXT_VALIDATION_FAILED,
         FailureClassification.THERMAL_INVALIDATION,
         FailureClassification.MEASUREMENT_INVALID,
         FailureClassification.CANCELLED,
@@ -242,6 +249,97 @@ def test_resource_usage_does_not_invent_unavailable_ram_or_shared_gpu_memory() -
 
     assert resources.peak_ram_bytes is None
     assert not resources.shared_gpu_memory_available
+
+
+def test_telemetry_sample_preserves_authoritative_windows_memory_fields() -> None:
+    sample = TelemetrySample(
+        timestamp=datetime(2026, 8, 21, 12, tzinfo=UTC),
+        gpu_index=0,
+        adapter_luid="00000000:00001234",
+        telemetry_sources=("DXGI", "NVML"),
+        physical_dedicated_memory_bytes=24 * 1024**3,
+        local_memory_budget_bytes=22 * 1024**3,
+        local_memory_usage_bytes=20 * 1024**3,
+        local_available_for_reservation_bytes=2 * 1024**3,
+        local_current_reservation_bytes=1 * 1024**3,
+        non_local_memory_budget_bytes=31 * 1024**3,
+        non_local_memory_usage_bytes=3 * 1024**3,
+        non_local_available_for_reservation_bytes=4 * 1024**3,
+        non_local_current_reservation_bytes=512 * 1024**2,
+    )
+
+    assert sample.physical_dedicated_memory_bytes == 24 * 1024**3
+    assert sample.local_memory_budget_bytes == 22 * 1024**3
+    assert sample.local_memory_usage_bytes == 20 * 1024**3
+    assert sample.local_available_for_reservation_bytes == 2 * 1024**3
+    assert sample.local_current_reservation_bytes == 1 * 1024**3
+    assert sample.non_local_memory_budget_bytes == 31 * 1024**3
+    assert sample.non_local_memory_usage_bytes == 3 * 1024**3
+    assert sample.non_local_available_for_reservation_bytes == 4 * 1024**3
+    assert sample.non_local_current_reservation_bytes == 512 * 1024**2
+    assert sample.telemetry_sources == ("DXGI", "NVML")
+
+
+def test_resource_usage_summarizes_windows_memory_without_guessing() -> None:
+    resources = ResourceUsage(
+        peak_local_gpu_memory_bytes=20 * 1024**3,
+        minimum_local_gpu_memory_budget_bytes=22 * 1024**3,
+        peak_non_local_gpu_memory_bytes=3 * 1024**3,
+        minimum_non_local_gpu_memory_budget_bytes=31 * 1024**3,
+        shared_gpu_memory_available=True,
+    )
+
+    assert resources.peak_local_gpu_memory_bytes == 20 * 1024**3
+    assert resources.minimum_local_gpu_memory_budget_bytes == 22 * 1024**3
+    assert resources.peak_non_local_gpu_memory_bytes == 3 * 1024**3
+    assert resources.minimum_non_local_gpu_memory_budget_bytes == 31 * 1024**3
+
+
+def test_server_validation_preserves_context_and_stream_measurement() -> None:
+    started = datetime(2026, 8, 21, 12, tzinfo=UTC)
+    measurement = ServerStreamMeasurement(
+        request_started_at=started,
+        first_content_at=started + timedelta(milliseconds=40),
+        completed_at=started + timedelta(milliseconds=100),
+        ttft_ms=40,
+        generation_duration_ms=60,
+        wall_clock_decode_tokens=127,
+        wall_clock_decode_tokens_per_second=100,
+        generated_content_events=2,
+        generated_text_characters=12,
+        prompt_tokens=512,
+        generated_tokens=128,
+        timing_boundary="request dispatch to first generated content event",
+    )
+    validation = ServerWorkloadValidation(
+        status=ServerValidationStatus.SUCCEEDED,
+        requested_context_tokens=4096,
+        applied_context_tokens=4096,
+        reported_context_tokens=4096,
+        requested_prompt_tokens=512,
+        requested_generation_tokens=128,
+        observed_prompt_tokens=512,
+        observed_generation_tokens=128,
+        context_validation_succeeded=True,
+        request_succeeded=True,
+        readiness_ms=250,
+        measurements=(measurement,),
+    )
+
+    assert validation.context_validation_succeeded
+    assert validation.measurements[0].ttft_ms == 40
+
+
+def test_successful_server_validation_requires_applied_context_and_measurement() -> None:
+    with pytest.raises(ValidationError, match="successful server validation"):
+        ServerWorkloadValidation(
+            status=ServerValidationStatus.SUCCEEDED,
+            requested_context_tokens=4096,
+            requested_prompt_tokens=512,
+            requested_generation_tokens=128,
+            context_validation_succeeded=True,
+            request_succeeded=True,
+        )
 
 
 def test_successful_trial_requires_metrics_and_resources() -> None:

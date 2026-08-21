@@ -17,6 +17,29 @@ class GpuTelemetryReading(DomainModel):
     memory_clock_mhz: float | None = Field(default=None, gt=0)
 
 
+class VideoMemoryBudget(DomainModel):
+    """One authoritative DXGI memory-segment budget reading."""
+
+    budget_bytes: int = Field(ge=0)
+    current_usage_bytes: int = Field(ge=0)
+    available_for_reservation_bytes: int = Field(ge=0)
+    current_reservation_bytes: int = Field(ge=0)
+
+
+class DxgiAdapterMemoryReading(DomainModel):
+    """Physical identity and process memory budgets for one DXGI adapter."""
+
+    adapter_index: int = Field(ge=0)
+    adapter_luid: str = Field(min_length=1)
+    description: str = Field(min_length=1)
+    vendor_id: int = Field(ge=0)
+    device_id: int = Field(ge=0)
+    physical_dedicated_memory_bytes: int = Field(ge=0)
+    shared_system_memory_bytes: int = Field(ge=0)
+    local: VideoMemoryBudget
+    non_local: VideoMemoryBudget
+
+
 class TelemetryAvailability(DomainModel):
     """Explicit telemetry capability status for diagnostics."""
 

@@ -266,8 +266,11 @@ class SQLiteTrialRepository:
                 "repetition_metrics": trial.repetition_metrics,
                 "statistics": trial.statistics,
                 "resources": trial.resources,
+                "spill_diagnosis": trial.spill_diagnosis,
+                "server_validation": trial.server_validation,
                 "failure": trial.failure,
                 "process": trial.process,
+                "processes": trial.processes,
             }
         )
         self._replace_if_status(

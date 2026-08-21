@@ -16,6 +16,7 @@ from local_ai_autotuner.domain.base import DomainModel
 
 READ_CHUNK_BYTES = 64 * 1024
 PIPE_DRAIN_TIMEOUT_SECONDS = 0.5
+PROCESS_TREE_KILL_TIMEOUT_SECONDS = 5.0
 
 
 class ProcessRequest(DomainModel):
@@ -44,84 +45,164 @@ class ProcessResult(DomainModel):
 class SubprocessExecutor:
     """Run one isolated process without a shell and bound its output and time."""
 
+    async def start(self, request: ProcessRequest) -> ManagedProcess:
+        """Start one supervised child whose caller controls the normal stop point."""
+
+        return ManagedProcess(request=request, process=await _spawn(request))
+
     async def run(self, request: ProcessRequest) -> ProcessResult:
-        started = perf_counter()
-        process = await _spawn(request)
+        """Run one supervised child until exit or a configured safety bound."""
+
+        managed = await self.start(request)
+        return await managed.wait()
+
+
+class ManagedProcess:
+    """One long-running child owned by the existing subprocess supervisor."""
+
+    def __init__(
+        self,
+        *,
+        request: ProcessRequest,
+        process: asyncio.subprocess.Process,
+    ) -> None:
         if process.stdout is None or process.stderr is None:
             raise RuntimeError("subprocess pipes were not created")
-
-        output_limit_reached = asyncio.Event()
-        stdout_bytes = bytearray()
-        stderr_bytes = bytearray()
-        stdout_task = asyncio.create_task(
+        self._request = request
+        self._process = process
+        self._started = perf_counter()
+        self._output_limit_reached = asyncio.Event()
+        self._stdout_bytes = bytearray()
+        self._stderr_bytes = bytearray()
+        self._timed_out = False
+        self._pipe_drain_timed_out = False
+        self._result: ProcessResult | None = None
+        self._termination_lock = asyncio.Lock()
+        self._finalize_lock = asyncio.Lock()
+        self._stdout_task = asyncio.create_task(
             _read_bounded(
                 process.stdout,
                 request.max_output_bytes,
-                output_limit_reached,
-                stdout_bytes,
+                self._output_limit_reached,
+                self._stdout_bytes,
             )
         )
-        stderr_task = asyncio.create_task(
+        self._stderr_task = asyncio.create_task(
             _read_bounded(
                 process.stderr,
                 request.max_output_bytes,
-                output_limit_reached,
-                stderr_bytes,
+                self._output_limit_reached,
+                self._stderr_bytes,
             )
         )
-        wait_task = asyncio.create_task(process.wait())
-        limit_task = asyncio.create_task(output_limit_reached.wait())
-        timed_out = False
-        pipe_drain_timed_out = False
-        completed = False
-        tasks = (stdout_task, stderr_task, wait_task, limit_task)
-        try:
-            done, _ = await asyncio.wait(
-                {wait_task, limit_task},
-                timeout=request.timeout_seconds,
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            if not done and process.returncode is None:
-                timed_out = True
-                await _kill_process_tree(process)
-            elif limit_task in done and output_limit_reached.is_set() and not wait_task.done():
-                await _kill_process_tree(process)
+        self._wait_task = asyncio.create_task(process.wait())
+        self._limit_task = asyncio.create_task(self._output_limit_reached.wait())
+        self._watch_task = asyncio.create_task(self._watch_lifecycle())
 
-            exit_code = process.returncode
-            if exit_code is None:
-                exit_code = await wait_task
+    @property
+    def pid(self) -> int:
+        return self._process.pid
+
+    @property
+    def running(self) -> bool:
+        return self._process.returncode is None
+
+    @property
+    def returncode(self) -> int | None:
+        return self._process.returncode
+
+    async def wait(self) -> ProcessResult:
+        """Wait for natural exit or a supervisor safety bound."""
+
+        try:
+            await self._watch_task
+            return await self._finalize()
+        except asyncio.CancelledError:
+            await asyncio.shield(self.terminate())
+            raise
+
+    async def terminate(self) -> ProcessResult:
+        """Stop the complete child tree and return bounded final evidence."""
+
+        cleanup = asyncio.create_task(self._terminate())
+        try:
+            return await asyncio.shield(cleanup)
+        except asyncio.CancelledError:
+            await asyncio.shield(cleanup)
+            raise
+
+    async def _terminate(self) -> ProcessResult:
+        await self._stop_process()
+        await self._watch_task
+        return await self._finalize()
+
+    async def _watch_lifecycle(self) -> None:
+        done, _ = await asyncio.wait(
+            {self._wait_task, self._limit_task},
+            timeout=self._request.timeout_seconds,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if not done and self.running:
+            self._timed_out = True
+            await self._stop_process()
+        elif (
+            self._limit_task in done
+            and self._output_limit_reached.is_set()
+            and not self._wait_task.done()
+        ):
+            await self._stop_process()
+        if not self._wait_task.done() and self._process.returncode is None:
             try:
                 await asyncio.wait_for(
-                    asyncio.gather(stdout_task, stderr_task),
+                    asyncio.shield(self._wait_task),
+                    timeout=PROCESS_TREE_KILL_TIMEOUT_SECONDS,
+                )
+            except TimeoutError:
+                self._timed_out = True
+                _close_process_transport(self._process)
+
+    async def _stop_process(self) -> None:
+        async with self._termination_lock:
+            if self.running:
+                await _kill_process_tree(self._process, include_exited_parent=True)
+
+    async def _finalize(self) -> ProcessResult:
+        async with self._finalize_lock:
+            if self._result is not None:
+                return self._result
+            exit_code = self._process.returncode
+            if exit_code is None:
+                exit_code = -1
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(self._stdout_task, self._stderr_task),
                     timeout=PIPE_DRAIN_TIMEOUT_SECONDS,
                 )
             except TimeoutError:
-                pipe_drain_timed_out = True
-                await _kill_process_tree(process, include_exited_parent=True)
-                _close_process_transport(process)
-            completed = True
-            return ProcessResult(
-                arguments=request.arguments,
-                pid=process.pid,
-                exit_code=exit_code,
-                stdout=bytes(stdout_bytes).decode("utf-8", errors="replace"),
-                stderr=bytes(stderr_bytes).decode("utf-8", errors="replace"),
-                duration_seconds=perf_counter() - started,
-                timed_out=timed_out,
-                output_limited=output_limit_reached.is_set(),
-                pipe_drain_timed_out=pipe_drain_timed_out,
+                self._pipe_drain_timed_out = True
+                await _kill_process_tree(self._process, include_exited_parent=True)
+                _close_process_transport(self._process)
+            if not self._limit_task.done():
+                self._limit_task.cancel()
+            if not self._wait_task.done():
+                self._wait_task.cancel()
+            await asyncio.gather(
+                self._wait_task,
+                self._limit_task,
+                return_exceptions=True,
             )
-        finally:
-            try:
-                if not completed:
-                    await asyncio.shield(_kill_process_tree(process, include_exited_parent=True))
-            finally:
-                for task in tasks:
-                    if not task.done():
-                        task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
-                if not completed:
-                    _close_process_transport(process)
+            self._result = ProcessResult(
+                arguments=self._request.arguments,
+                pid=self.pid,
+                exit_code=exit_code,
+                stdout=bytes(self._stdout_bytes).decode("utf-8", errors="replace"),
+                stderr=bytes(self._stderr_bytes).decode("utf-8", errors="replace"),
+                duration_seconds=perf_counter() - self._started,
+                timed_out=self._timed_out,
+                output_limited=self._output_limit_reached.is_set(),
+                pipe_drain_timed_out=self._pipe_drain_timed_out,
+            )
+            return self._result
 
 
 async def _read_bounded(
@@ -172,7 +253,14 @@ async def _kill_process_tree(
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
             )
-            await killer.wait()
+            try:
+                await asyncio.wait_for(
+                    killer.wait(),
+                    timeout=PROCESS_TREE_KILL_TIMEOUT_SECONDS,
+                )
+            except TimeoutError:
+                killer.kill()
+                await killer.wait()
         except OSError:
             pass
         if process.returncode is None:
@@ -185,7 +273,13 @@ async def _kill_process_tree(
         with suppress(ProcessLookupError):
             killpg(process.pid, sigkill)
     if process.returncode is None:
-        await process.wait()
+        try:
+            await asyncio.wait_for(
+                process.wait(),
+                timeout=PROCESS_TREE_KILL_TIMEOUT_SECONDS,
+            )
+        except TimeoutError:
+            _close_process_transport(process)
 
 
 def _close_process_transport(process: asyncio.subprocess.Process) -> None:

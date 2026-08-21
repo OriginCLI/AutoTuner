@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID
 
@@ -18,6 +18,10 @@ from local_ai_autotuner.domain.trials import (
     PerformanceMetrics,
     ProcessEvidence,
     ResourceUsage,
+    ServerStreamMeasurement,
+    ServerValidationStatus,
+    ServerWorkloadValidation,
+    TelemetrySample,
     TrialFailure,
     TrialRecord,
     TrialStatus,
@@ -122,4 +126,84 @@ def make_trial(
         resources=resources,
         failure=failure,
         process=process,
+    )
+
+
+def make_real_trial() -> TrialRecord:
+    """Build a successful Trial 0 with complementary bench/server/DXGI evidence."""
+
+    trial = make_trial(status=TrialStatus.SUCCEEDED)
+    assert trial.metrics is not None
+    assert trial.resources is not None
+    assert trial.process is not None
+    measurement = ServerStreamMeasurement(
+        request_started_at=NOW,
+        first_content_at=NOW + timedelta(milliseconds=40),
+        completed_at=NOW + timedelta(milliseconds=120),
+        ttft_ms=40,
+        generation_duration_ms=80,
+        wall_clock_decode_tokens=127,
+        wall_clock_decode_tokens_per_second=100,
+        generated_content_events=4,
+        generated_text_characters=24,
+        prompt_tokens=512,
+        generated_tokens=128,
+        timing_boundary="request dispatch to first generated content event",
+    )
+    server_validation = ServerWorkloadValidation(
+        status=ServerValidationStatus.SUCCEEDED,
+        requested_context_tokens=trial.workload.required_context_tokens,
+        applied_context_tokens=trial.workload.required_context_tokens,
+        reported_context_tokens=trial.workload.required_context_tokens,
+        requested_prompt_tokens=512,
+        requested_generation_tokens=128,
+        observed_prompt_tokens=512,
+        observed_generation_tokens=128,
+        context_validation_succeeded=True,
+        request_succeeded=True,
+        readiness_ms=250,
+        measurements=(measurement,),
+    )
+    telemetry = TelemetrySample(
+        timestamp=NOW,
+        gpu_index=0,
+        adapter_luid="00000000:00001234",
+        telemetry_sources=("NVML", "DXGI"),
+        gpu_memory_used_bytes=8 * 1024**3,
+        physical_dedicated_memory_bytes=24 * 1024**3,
+        local_memory_usage_bytes=20 * 1024**3,
+        local_memory_budget_bytes=22 * 1024**3,
+        non_local_memory_usage_bytes=3 * 1024**3,
+        non_local_memory_budget_bytes=31 * 1024**3,
+        shared_memory_bytes=3 * 1024**3,
+        gpu_utilization_percent=72,
+        temperature_c=63,
+        power_watts=185,
+        graphics_clock_mhz=1800,
+        memory_clock_mhz=9500,
+    )
+    resources = trial.resources.model_copy(
+        update={
+            "peak_ram_bytes": 3 * 1024**3,
+            "telemetry": (telemetry,),
+            "telemetry_provider": "NVML+DXGI",
+            "telemetry_available": True,
+            "telemetry_note": "NVML and DXGI available",
+            "shared_gpu_memory_available": True,
+            "peak_local_gpu_memory_bytes": 20 * 1024**3,
+            "minimum_local_gpu_memory_budget_bytes": 22 * 1024**3,
+            "peak_non_local_gpu_memory_bytes": 3 * 1024**3,
+            "minimum_non_local_gpu_memory_budget_bytes": 31 * 1024**3,
+        }
+    )
+    server_process = trial.process.model_copy(
+        update={"arguments": ("llama-server", "--host", "127.0.0.1")}
+    )
+    return trial.model_copy(
+        update={
+            "metrics": trial.metrics.model_copy(update={"ttft_ms": 40}),
+            "resources": resources,
+            "server_validation": server_validation,
+            "processes": (trial.process, server_process),
+        }
     )

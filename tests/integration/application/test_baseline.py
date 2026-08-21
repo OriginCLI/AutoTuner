@@ -15,23 +15,31 @@ from local_ai_autotuner.adapters.llama_cpp.adapter import LlamaCppBinaries
 from local_ai_autotuner.adapters.llama_cpp.discovery import LlamaCppRuntimeProbe
 from local_ai_autotuner.application.baseline import BaselineConfiguration
 from local_ai_autotuner.application.factory import create_baseline_service
+from local_ai_autotuner.application.service import ApplicationConfigurationError
 from local_ai_autotuner.domain.trials import TrialStatus
 from local_ai_autotuner.storage.sqlite import SQLiteTrialRepository
 
 
-@pytest.mark.asyncio
-async def test_real_baseline_composition_persists_complete_trial_zero(tmp_path: Path) -> None:
+def _write_fixture_assets(tmp_path: Path) -> tuple[Path, Path, bytes, Path, Path]:
     runtime = tmp_path / "standalone llama cpp"
     runtime.mkdir()
     bench = runtime / "llama-bench.exe"
     bench_bytes = b"selected standalone llama-bench"
     bench.write_bytes(bench_bytes)
+    server = runtime / "llama-server.exe"
+    server.write_bytes(b"selected standalone llama-server")
     model = tmp_path / "real model.gguf"
     model.write_bytes(struct.pack("<4sIQQ", b"GGUF", 3, 0, 0))
+    return runtime, bench, bench_bytes, server, model
+
+
+@pytest.mark.asyncio
+async def test_real_baseline_composition_persists_complete_trial_zero(tmp_path: Path) -> None:
+    runtime, bench, bench_bytes, server, model = _write_fixture_assets(tmp_path)
     database = tmp_path / "results.db"
     probe = LlamaCppRuntimeProbe(
         directory=runtime,
-        binaries=LlamaCppBinaries(bench=bench),
+        binaries=LlamaCppBinaries(bench=bench, server=server),
         help_exit_code=0,
         help_text="--output <json> --list-devices",
         supported_output_formats=("json",),
@@ -83,6 +91,9 @@ async def test_real_baseline_composition_persists_complete_trial_zero(tmp_path: 
     assert result.native_config["native_rows"]
     assert result.resources is not None
     assert result.resources.telemetry
+    assert result.server_validation is not None
+    assert result.server_validation.context_validation_succeeded
+    assert len(result.processes) == 2
     assert restored == result
 
     connection = sqlite3.connect(database)
@@ -93,3 +104,32 @@ async def test_real_baseline_composition_persists_complete_trial_zero(tmp_path: 
     finally:
         connection.close()
     assert stored_status == TrialStatus.SUCCEEDED.value
+
+
+@pytest.mark.asyncio
+async def test_real_baseline_requires_discovered_llama_server(tmp_path: Path) -> None:
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    bench = runtime / "llama-bench.exe"
+    bench.write_bytes(b"bench")
+    probe = LlamaCppRuntimeProbe(
+        directory=runtime,
+        binaries=LlamaCppBinaries(bench=bench),
+        help_exit_code=0,
+        help_text="--output <json>",
+        supported_output_formats=("json",),
+        device_probe_attempted=False,
+        device_output="not attempted",
+        build_version_note="test",
+    )
+
+    with pytest.raises(ApplicationConfigurationError, match="llama-server"):
+        await create_baseline_service(
+            BaselineConfiguration(
+                model_path=tmp_path / "missing.gguf",
+                llama_dir=runtime,
+            ),
+            executor=FixtureExecutor("success"),
+            telemetry=RecordingTelemetryProvider(),
+            probe=probe,
+        )

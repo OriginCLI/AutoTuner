@@ -128,3 +128,68 @@ async def test_inherited_pipes_cannot_block_executor_after_parent_exit(tmp_path:
     finally:
         if _process_exists(grandchild_pid):
             os.kill(grandchild_pid, signal.SIGTERM)
+
+
+@pytest.mark.asyncio
+async def test_managed_process_uses_existing_supervisor_and_terminates_tree(tmp_path: Path) -> None:
+    marker = tmp_path / "managed.pid"
+    request = ProcessRequest(
+        arguments=(
+            sys.executable,
+            "-c",
+            "import os,sys,time;"
+            "open(sys.argv[1], 'w', encoding='utf-8').write(str(os.getpid()));"
+            "time.sleep(60)",
+            str(marker),
+        ),
+        timeout_seconds=30,
+    )
+
+    managed = await SubprocessExecutor().start(request)
+    await _wait_for_file(marker)
+    pid = int(marker.read_text(encoding="utf-8"))
+    assert managed.pid > 0
+    assert managed.running
+
+    result = await managed.terminate()
+    await _wait_for_exit(pid)
+
+    assert not managed.running
+    assert result.pid == managed.pid
+    assert result.arguments == request.arguments
+    assert not result.timed_out
+
+
+@pytest.mark.asyncio
+async def test_managed_process_enforces_output_limit_without_waiting_for_caller() -> None:
+    request = ProcessRequest(
+        arguments=(
+            sys.executable,
+            "-c",
+            "import sys,time; print('x' * 100000, flush=True); time.sleep(60)",
+        ),
+        timeout_seconds=30,
+        max_output_bytes=1024,
+    )
+
+    managed = await SubprocessExecutor().start(request)
+    result = await asyncio.wait_for(managed.wait(), timeout=3)
+
+    assert result.output_limited
+    assert len(result.stdout.encode("utf-8")) <= 1024
+    assert not managed.running
+
+
+@pytest.mark.asyncio
+async def test_managed_process_enforces_lifetime_timeout() -> None:
+    managed = await SubprocessExecutor().start(
+        ProcessRequest(
+            arguments=(sys.executable, "-c", "import time; time.sleep(60)"),
+            timeout_seconds=0.1,
+        )
+    )
+
+    result = await asyncio.wait_for(managed.wait(), timeout=3)
+
+    assert result.timed_out
+    assert not managed.running

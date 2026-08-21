@@ -7,7 +7,8 @@ import pytest
 
 import local_ai_autotuner.telemetry.providers as providers_module
 from local_ai_autotuner.domain.identity import GpuDevice
-from local_ai_autotuner.telemetry.models import GpuTelemetryReading
+from local_ai_autotuner.domain.trials import GpuMemoryUsageScope, TelemetrySample
+from local_ai_autotuner.telemetry.models import GpuTelemetryReading, TelemetryAvailability
 from local_ai_autotuner.telemetry.providers import (
     NullTelemetryProvider,
     NvmlTelemetryProvider,
@@ -84,6 +85,7 @@ def test_nvml_provider_normalizes_device_samples() -> None:
     assert samples[0].gpu_index == 0
     assert samples[0].gpu_memory_used_bytes == 6 * 1024**3
     assert samples[0].gpu_utilization_percent == 87.5
+    assert samples[0].telemetry_sources == ("NVML",)
     assert samples[0].graphics_clock_mhz == 2_505
     assert samples[0].memory_clock_mhz == 10_501
     assert samples[0].timestamp == timestamp
@@ -113,13 +115,194 @@ def test_nvml_device_count_failure_is_explicit() -> None:
 
 
 def test_windows_provider_delegates_without_claiming_dxgi_support() -> None:
-    provider = WindowsTelemetryProvider(delegate=NullTelemetryProvider("no NVIDIA device"))
+    provider = WindowsTelemetryProvider(
+        delegate=NullTelemetryProvider("no NVIDIA device"),
+        dxgi=NullTelemetryProvider("DXGI unavailable"),
+    )
 
     availability = provider.availability()
 
     assert availability.platform == "windows"
-    assert availability.future_provider == "DXGI"
     assert not availability.available
+
+
+class FakeDxgiProvider:
+    def __init__(self, *, memory_total_bytes: int = 24 * 1024**3, fail: bool = False) -> None:
+        self.memory_total_bytes = memory_total_bytes
+        self.fail = fail
+
+    def availability(self):
+        return TelemetryAvailability(
+            provider="DXGI",
+            available=not self.fail,
+            reason="DXGI ready" if not self.fail else "DXGI failed",
+            device_count=1 if not self.fail else 0,
+            platform="windows",
+        )
+
+    def sample(self, timestamp: datetime):
+        if self.fail:
+            raise TelemetryUnavailableError("DXGI failed")
+        return (
+            TelemetrySample(
+                timestamp=timestamp,
+                gpu_index=0,
+                adapter_luid="00000000:00001234",
+                telemetry_sources=("DXGI",),
+                physical_dedicated_memory_bytes=self.memory_total_bytes,
+                local_memory_budget_bytes=22 * 1024**3,
+                local_memory_usage_bytes=20 * 1024**3,
+                non_local_memory_budget_bytes=31 * 1024**3,
+                non_local_memory_usage_bytes=3 * 1024**3,
+                shared_memory_bytes=3 * 1024**3,
+            ),
+        )
+
+    def sample_process(self, timestamp: datetime, process_id: int):
+        return tuple(
+            sample.model_copy(
+                update={
+                    "telemetry_sources": ("DXGI", "D3DKMT"),
+                    "gpu_memory_process_id": process_id,
+                    "gpu_memory_usage_scope": GpuMemoryUsageScope.TARGET_PROCESS,
+                }
+            )
+            for sample in self.sample(timestamp)
+        )
+
+    def hardware_devices(self):
+        return (
+            GpuDevice(
+                index=0,
+                name="NVIDIA Test GPU",
+                vendor="NVIDIA",
+                memory_total_bytes=self.memory_total_bytes,
+            ),
+        )
+
+    def close(self) -> None:
+        return None
+
+
+def test_windows_provider_merges_unambiguously_matching_nvml_and_dxgi_samples() -> None:
+    provider = WindowsTelemetryProvider(
+        delegate=NvmlTelemetryProvider(backend=FakeNvmlBackend()),
+        dxgi=FakeDxgiProvider(),
+    )
+
+    availability = provider.availability()
+    samples = provider.sample(datetime(2026, 8, 21, 12, tzinfo=UTC))
+
+    assert availability.available
+    assert availability.provider == "NVML+DXGI"
+    assert len(samples) == 1
+    assert samples[0].telemetry_sources == ("NVML", "DXGI")
+    assert samples[0].gpu_utilization_percent == 87.5
+    assert samples[0].local_memory_usage_bytes == 20 * 1024**3
+    assert samples[0].non_local_memory_usage_bytes == 3 * 1024**3
+
+
+def test_windows_provider_keeps_adapter_mismatch_explicit_and_unmerged() -> None:
+    provider = WindowsTelemetryProvider(
+        delegate=NvmlTelemetryProvider(backend=FakeNvmlBackend()),
+        dxgi=FakeDxgiProvider(memory_total_bytes=16 * 1024**3),
+    )
+
+    availability = provider.availability()
+    samples = provider.sample(datetime(2026, 8, 21, 12, tzinfo=UTC))
+
+    assert availability.available
+    assert "adapter correlation unavailable" in availability.reason
+    assert len(samples) == 2
+    assert {sample.telemetry_sources for sample in samples} == {("NVML",), ("DXGI",)}
+
+
+def test_windows_provider_retains_nvml_when_dxgi_api_fails() -> None:
+    provider = WindowsTelemetryProvider(
+        delegate=NvmlTelemetryProvider(backend=FakeNvmlBackend()),
+        dxgi=FakeDxgiProvider(fail=True),
+    )
+
+    samples = provider.sample(datetime(2026, 8, 21, 12, tzinfo=UTC))
+
+    assert len(samples) == 1
+    assert samples[0].telemetry_sources == ("NVML",)
+
+
+def test_windows_provider_targets_child_process_memory() -> None:
+    provider = WindowsTelemetryProvider(
+        delegate=NvmlTelemetryProvider(backend=FakeNvmlBackend()),
+        dxgi=FakeDxgiProvider(),
+    )
+
+    samples = provider.sample_process(
+        datetime(2026, 8, 21, 12, tzinfo=UTC),
+        process_id=4321,
+    )
+
+    assert len(samples) == 1
+    assert samples[0].telemetry_sources == ("NVML", "DXGI", "D3DKMT")
+    assert samples[0].gpu_memory_process_id == 4321
+    assert samples[0].gpu_memory_usage_scope is GpuMemoryUsageScope.TARGET_PROCESS
+
+
+class TargetFailureDxgiProvider(FakeDxgiProvider):
+    def sample_process(self, timestamp: datetime, process_id: int):
+        del timestamp, process_id
+        raise TelemetryUnavailableError("target process has not registered GPU state")
+
+
+def test_windows_provider_exposes_target_process_sampling_degradation() -> None:
+    provider = WindowsTelemetryProvider(
+        delegate=NvmlTelemetryProvider(backend=FakeNvmlBackend()),
+        dxgi=TargetFailureDxgiProvider(),
+    )
+
+    samples = provider.sample_process(
+        datetime(2026, 8, 21, 12, tzinfo=UTC),
+        process_id=4321,
+    )
+    availability = provider.availability()
+
+    assert len(samples) == 1
+    assert samples[0].telemetry_sources == ("NVML",)
+    assert "target process has not registered GPU state" in availability.reason
+
+
+class IdentityFailureProvider:
+    def availability(self) -> TelemetryAvailability:
+        return TelemetryAvailability(provider="NVML", available=True, reason="sampling ready")
+
+    def sample(self, timestamp: datetime) -> tuple[TelemetrySample, ...]:
+        return (
+            TelemetrySample(
+                timestamp=timestamp,
+                gpu_index=0,
+                telemetry_sources=("NVML",),
+                gpu_utilization_percent=50,
+            ),
+        )
+
+    def hardware_devices(self) -> tuple[GpuDevice, ...]:
+        raise RuntimeError("identity query failed")
+
+    def close(self) -> None:
+        return None
+
+
+def test_windows_provider_keeps_samples_when_identity_correlation_fails() -> None:
+    provider = WindowsTelemetryProvider(
+        delegate=IdentityFailureProvider(),
+        dxgi=FakeDxgiProvider(),
+    )
+
+    availability = provider.availability()
+    samples = provider.sample(datetime(2026, 8, 21, 12, tzinfo=UTC))
+
+    assert availability.available
+    assert "identity query failed" in availability.reason
+    assert len(samples) == 2
+    assert {sample.telemetry_sources for sample in samples} == {("NVML",), ("DXGI",)}
 
 
 class _ClockNotSupportedError(Exception):

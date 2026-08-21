@@ -2,15 +2,29 @@
 
 from __future__ import annotations
 
+import asyncio
+import secrets
+import socket
+from contextlib import suppress
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
-from pydantic import JsonValue, TypeAdapter
+from pydantic import Field, JsonValue, TypeAdapter
 
 from local_ai_autotuner.adapters.llama_cpp.parser import (
     LLAMA_BENCH_JSON_SCHEMA,
     LlamaBenchOutputError,
     LlamaBenchReport,
     parse_llama_bench_json,
+)
+from local_ai_autotuner.adapters.llama_cpp.server import (
+    LlamaServerClient,
+    LlamaServerHttpError,
+    LlamaServerProcessExitedError,
+    LlamaServerProtocolError,
+    LlamaServerReadinessError,
+    LlamaServerRequestTimeoutError,
 )
 from local_ai_autotuner.domain.base import DomainModel
 from local_ai_autotuner.domain.capabilities import (
@@ -23,20 +37,29 @@ from local_ai_autotuner.domain.configuration import CanonicalConfig
 from local_ai_autotuner.domain.trials import (
     FailureClassification,
     ResourceUsage,
+    ServerStreamMeasurement,
+    ServerValidationStatus,
+    ServerWorkloadValidation,
+    TelemetryPhase,
     TrialFailure,
     TrialStatus,
 )
 from local_ai_autotuner.experiments.runner import RunOutcome, RunRequest
 from local_ai_autotuner.experiments.subprocess import (
+    ManagedProcess,
     ProcessRequest,
     ProcessResult,
     SubprocessExecutor,
 )
 from local_ai_autotuner.experiments.telemetry import (
-    ProcessExecutor,
+    ManagedProcessExecutor,
+    OperationTelemetryError,
     TelemetryCapture,
+    execute_operation_with_telemetry,
     execute_with_telemetry,
 )
+from local_ai_autotuner.telemetry.diagnostics import diagnose_shared_memory_spill
+from local_ai_autotuner.telemetry.models import TelemetryAvailability
 from local_ai_autotuner.telemetry.providers import NullTelemetryProvider, TelemetryProvider
 
 MAX_PORT = 65_535
@@ -44,11 +67,23 @@ MINIMUM_BASELINE_REPETITIONS = 3
 DEFAULT_TIMEOUT_SECONDS = 15 * 60
 DEFAULT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 DEFAULT_TELEMETRY_INTERVAL_SECONDS = 0.25
+DEFAULT_READINESS_TIMEOUT_SECONDS = 120.0
+DEFAULT_REQUEST_TIMEOUT_SECONDS = 120.0
+DEFAULT_SHUTDOWN_TIMEOUT_SECONDS = 10.0
+SERVER_START_ATTEMPTS = 3
 _JSON_DICT_ADAPTER = TypeAdapter(dict[str, JsonValue])
 
 
 class LlamaCppExecutionUnavailableError(RuntimeError):
     """The selected llama.cpp runtime lacks a requested executable."""
+
+
+class LlamaContextValidationError(RuntimeError):
+    """The request did not prove the applied runtime context requirement."""
+
+
+class LlamaServerShutdownTimeoutError(RuntimeError):
+    """The server cleanup exceeded its configured caller-facing bound."""
 
 
 class LlamaCppBinaries(DomainModel):
@@ -61,9 +96,30 @@ class LlamaCppBinaries(DomainModel):
 class LlamaCppExecutionSettings(DomainModel):
     """Safety bounds and sampling cadence for one real benchmark."""
 
-    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
-    max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES
-    telemetry_interval_seconds: float = DEFAULT_TELEMETRY_INTERVAL_SECONDS
+    timeout_seconds: float = Field(default=DEFAULT_TIMEOUT_SECONDS, gt=0)
+    max_output_bytes: int = Field(default=DEFAULT_MAX_OUTPUT_BYTES, gt=0)
+    telemetry_interval_seconds: float = Field(default=DEFAULT_TELEMETRY_INTERVAL_SECONDS, gt=0)
+    readiness_timeout_seconds: float = Field(default=DEFAULT_READINESS_TIMEOUT_SECONDS, gt=0)
+    request_timeout_seconds: float = Field(default=DEFAULT_REQUEST_TIMEOUT_SECONDS, gt=0)
+    shutdown_timeout_seconds: float = Field(default=DEFAULT_SHUTDOWN_TIMEOUT_SECONDS, gt=0)
+
+
+@dataclass(frozen=True)
+class _ServerPhaseResult:
+    validation: ServerWorkloadValidation
+    capture: TelemetryCapture
+    process: ProcessResult | None
+    error: Exception | None = None
+    processes: tuple[ProcessResult, ...] = ()
+
+
+@dataclass(frozen=True)
+class _ServerStartupResult:
+    managed: ManagedProcess | None
+    client: LlamaServerClient | None
+    readiness_ms: float | None
+    processes: tuple[ProcessResult, ...] = ()
+    error: Exception | None = None
 
 
 class LlamaCppAdapter:
@@ -74,7 +130,7 @@ class LlamaCppAdapter:
         *,
         binaries: LlamaCppBinaries,
         runtime_version: str,
-        executor: ProcessExecutor | None = None,
+        executor: ManagedProcessExecutor | None = None,
         telemetry: TelemetryProvider | None = None,
         settings: LlamaCppExecutionSettings | None = None,
     ) -> None:
@@ -158,7 +214,13 @@ class LlamaCppAdapter:
         arguments.extend(("--output", "json"))
         return tuple(arguments)
 
-    def build_server_command(self, request: RunRequest, *, port: int) -> tuple[str, ...]:
+    def build_server_command(
+        self,
+        request: RunRequest,
+        *,
+        port: int,
+        api_key: str | None = None,
+    ) -> tuple[str, ...]:
         """Build a localhost llama-server argument array for workload measurements."""
 
         if self.binaries.server is None:
@@ -180,6 +242,8 @@ class LlamaCppAdapter:
             str(request.workload.concurrency),
         ]
         arguments.extend(_canonical_arguments(request.canonical_config))
+        if api_key is not None:
+            arguments.extend(("--api-key", api_key))
         return tuple(arguments)
 
     async def run(self, request: RunRequest) -> RunOutcome:
@@ -197,6 +261,7 @@ class LlamaCppAdapter:
             ),
             telemetry=self._telemetry,
             interval_seconds=self._settings.telemetry_interval_seconds,
+            phase=TelemetryPhase.LLAMA_BENCH,
         )
         resources = capture.to_resource_usage()
         process_failure = _process_failure(process, request, resources)
@@ -219,17 +284,42 @@ class LlamaCppAdapter:
                 message=str(exc),
             )
 
-        native_config = _native_config(request, report, capture)
+        server_phase = await self._run_server_phase(request, capture)
+        combined_capture = _combine_captures(capture, server_phase.capture)
+        resources = combined_capture.to_resource_usage()
+        native_config = _native_config(request, report, combined_capture)
+        native_config = _with_server_native_config(native_config, server_phase.validation)
+        processes = (process, *server_phase.processes)
+        if server_phase.error is not None:
+            return _server_invalidated_outcome(
+                process=process,
+                processes=processes,
+                request=request,
+                report=report,
+                resources=resources,
+                native_config=native_config,
+                phase=server_phase,
+            )
+        measurement = server_phase.validation.measurements[0]
+        metrics = report.metrics.model_copy(update={"ttft_ms": measurement.ttft_ms})
+        spill_diagnosis = diagnose_shared_memory_spill(
+            resources,
+            benchmark_decode_tokens_per_second=report.metrics.decode_tokens_per_second,
+            server_decode_tokens_per_second=measurement.wall_clock_decode_tokens_per_second,
+        )
         if report.statistics.unstable:
             return RunOutcome(
                 status=TrialStatus.INVALIDATED,
                 repetitions=request.repetitions,
                 native_config=native_config,
                 process=process,
-                metrics=report.metrics,
+                metrics=metrics,
                 repetition_metrics=report.repetition_metrics,
                 statistics=report.statistics,
                 resources=resources,
+                spill_diagnosis=spill_diagnosis,
+                server_validation=server_phase.validation,
+                processes=processes,
                 failure=TrialFailure(
                     classification=FailureClassification.MEASUREMENT_INVALID,
                     message="llama-bench measurements exceeded the baseline stability threshold",
@@ -242,11 +332,242 @@ class LlamaCppAdapter:
             repetitions=request.repetitions,
             native_config=native_config,
             process=process,
-            metrics=report.metrics,
+            metrics=metrics,
             repetition_metrics=report.repetition_metrics,
             statistics=report.statistics,
             resources=resources,
+            spill_diagnosis=spill_diagnosis,
+            server_validation=server_phase.validation,
+            processes=processes,
         )
+
+    async def _run_server_phase(  # noqa: PLR0912, PLR0915
+        self,
+        request: RunRequest,
+        bench_capture: TelemetryCapture,
+    ) -> _ServerPhaseResult:
+        requested_context = request.workload.required_context_tokens
+        requested_prompt = max(request.workload.representative_prompt_tokens)
+        requested_generation = max(request.workload.generation_tokens)
+        empty_capture = TelemetryCapture(availability=bench_capture.availability)
+        if self.binaries.server is None:
+            unavailable_error = LlamaCppExecutionUnavailableError("llama-server is not configured")
+            return _ServerPhaseResult(
+                validation=_failed_server_validation(
+                    request,
+                    status=ServerValidationStatus.UNAVAILABLE,
+                    error=unavailable_error,
+                ),
+                capture=empty_capture,
+                process=None,
+                error=unavailable_error,
+            )
+        managed: ManagedProcess | None = None
+        server_processes: list[ProcessResult] = []
+        request_capture = empty_capture
+        readiness_ms: float | None = None
+        reported_context: int | None = None
+        measurement: ServerStreamMeasurement | None = None
+        error: Exception | None = None
+        server_process: ProcessResult | None = None
+        server_exited_early = False
+        try:
+            startup = await self._start_server_with_port_retry(request)
+            managed = startup.managed
+            server_processes.extend(startup.processes)
+            server_process = server_processes[-1] if server_processes else None
+            readiness_ms = startup.readiness_ms
+            server_exited_early = isinstance(startup.error, LlamaServerProcessExitedError)
+            if startup.error is not None:
+                raise startup.error  # noqa: TRY301
+            if managed is None or startup.client is None:
+                raise RuntimeError(  # noqa: TRY301
+                    "llama-server startup returned no managed process"
+                )
+            client = startup.client
+            reported_context = await client.reported_context_tokens(
+                timeout_seconds=self._settings.request_timeout_seconds
+            )
+            if reported_context < requested_context:
+                raise LlamaContextValidationError(  # noqa: TRY301
+                    "llama-server reported less per-slot context than the workload requires"
+                )
+            exact_prompt = await client.exact_prompt_tokens(
+                requested_tokens=requested_prompt,
+                timeout_seconds=self._settings.request_timeout_seconds,
+            )
+            try:
+                measurement, request_capture = await execute_operation_with_telemetry(
+                    client.stream_completion(
+                        prompt=exact_prompt,
+                        max_tokens=requested_generation,
+                        timeout_seconds=self._settings.request_timeout_seconds,
+                    ),
+                    telemetry=self._telemetry,
+                    interval_seconds=self._settings.telemetry_interval_seconds,
+                    process_id=managed.pid,
+                    phase=TelemetryPhase.LLAMA_SERVER_REQUEST,
+                )
+            except OperationTelemetryError as exc:
+                request_capture = exc.capture
+                error = exc.cause
+            if error is None and measurement is not None:
+                error = _context_validation_error(
+                    measurement.prompt_tokens,
+                    measurement.generated_tokens,
+                    requested_prompt,
+                    requested_generation,
+                    requested_context,
+                    reported_context,
+                )
+        except Exception as exc:
+            error = exc
+        finally:
+            if managed is not None:
+                server_exited_early = managed.returncode is not None
+                try:
+                    server_process = await self._shutdown_server(managed)
+                except LlamaServerShutdownTimeoutError as exc:
+                    error = error or exc
+                else:
+                    server_processes.append(server_process)
+        if server_process is not None:
+            if server_process.timed_out:
+                error = error or LlamaServerRequestTimeoutError(
+                    "llama-server exceeded its supervised lifetime timeout"
+                )
+            elif server_process.output_limited or server_process.pipe_drain_timed_out:
+                error = error or LlamaServerProtocolError(
+                    "llama-server output exceeded safe bounds or retained process pipes"
+                )
+            elif server_exited_early:
+                error = error or RuntimeError(
+                    f"llama-server exited unexpectedly with code {server_process.exit_code}: "
+                    f"{server_process.stderr}"
+                )
+        if error is not None or measurement is None:
+            current_error = error or LlamaServerProtocolError("server produced no measurement")
+            return _ServerPhaseResult(
+                validation=_failed_server_validation(
+                    request,
+                    status=ServerValidationStatus.FAILED,
+                    error=current_error,
+                    readiness_ms=readiness_ms,
+                    reported_context_tokens=reported_context,
+                    measurement=measurement,
+                ),
+                capture=request_capture,
+                process=server_process,
+                error=current_error,
+                processes=tuple(server_processes),
+            )
+        applied_context = requested_context * request.workload.concurrency
+        validation = ServerWorkloadValidation(
+            status=ServerValidationStatus.SUCCEEDED,
+            requested_context_tokens=requested_context,
+            applied_context_tokens=applied_context,
+            reported_context_tokens=reported_context,
+            requested_prompt_tokens=requested_prompt,
+            requested_generation_tokens=requested_generation,
+            observed_prompt_tokens=measurement.prompt_tokens,
+            observed_generation_tokens=measurement.generated_tokens,
+            context_validation_succeeded=True,
+            request_succeeded=True,
+            readiness_ms=readiness_ms,
+            measurements=(measurement,),
+        )
+        return _ServerPhaseResult(
+            validation=validation,
+            capture=request_capture,
+            process=server_process,
+            processes=tuple(server_processes),
+        )
+
+    async def _start_server_with_port_retry(self, request: RunRequest) -> _ServerStartupResult:
+        server_path = self.binaries.server
+        if server_path is None:
+            raise LlamaCppExecutionUnavailableError("llama-server is not configured")
+        attempted_processes: list[ProcessResult] = []
+        for startup_attempt in range(SERVER_START_ATTEMPTS):
+            port = _reserve_loopback_port()
+            api_key = secrets.token_urlsafe(32)
+            command = self.build_server_command(request, port=port, api_key=api_key)
+            current = await self._executor.start(
+                ProcessRequest(
+                    arguments=command,
+                    timeout_seconds=self._settings.timeout_seconds,
+                    max_output_bytes=self._settings.max_output_bytes,
+                    cwd=server_path.parent,
+                )
+            )
+            client = LlamaServerClient(
+                port=port,
+                api_key=api_key,
+                max_response_bytes=self._settings.max_output_bytes,
+            )
+            try:
+                readiness_ms = await client.wait_until_ready(
+                    timeout_seconds=self._settings.readiness_timeout_seconds,
+                    is_process_running=partial(_managed_process_is_running, current),
+                )
+            except asyncio.CancelledError:
+                with suppress(LlamaServerShutdownTimeoutError):
+                    await asyncio.shield(self._shutdown_server(current))
+                raise
+            except LlamaServerProcessExitedError as exc:
+                try:
+                    process = await self._shutdown_server(current)
+                except LlamaServerShutdownTimeoutError as shutdown_error:
+                    return _ServerStartupResult(
+                        managed=None,
+                        client=None,
+                        readiness_ms=None,
+                        processes=tuple(attempted_processes),
+                        error=shutdown_error,
+                    )
+                attempted_processes.append(process)
+                if startup_attempt + 1 < SERVER_START_ATTEMPTS and _is_port_bind_failure(process):
+                    continue
+                return _ServerStartupResult(
+                    managed=None,
+                    client=None,
+                    readiness_ms=None,
+                    processes=tuple(attempted_processes),
+                    error=exc,
+                )
+            except Exception as exc:
+                return _ServerStartupResult(
+                    managed=current,
+                    client=client,
+                    readiness_ms=None,
+                    processes=tuple(attempted_processes),
+                    error=exc,
+                )
+            return _ServerStartupResult(
+                managed=current,
+                client=client,
+                readiness_ms=readiness_ms,
+                processes=tuple(attempted_processes),
+            )
+        raise AssertionError("server startup retry loop exhausted without a result")
+
+    async def _shutdown_server(self, managed: ManagedProcess) -> ProcessResult:
+        termination = asyncio.create_task(managed.terminate())
+        try:
+            return await asyncio.wait_for(
+                asyncio.shield(termination),
+                timeout=self._settings.shutdown_timeout_seconds,
+            )
+        except TimeoutError:
+            termination.cancel()
+            termination.add_done_callback(_consume_background_task)
+            raise LlamaServerShutdownTimeoutError(
+                "llama-server cleanup exceeded "
+                f"{self._settings.shutdown_timeout_seconds:.3f} seconds"
+            ) from None
+        except asyncio.CancelledError:
+            await asyncio.shield(termination)
+            raise
 
 
 def _validated_model_path(path: Path) -> Path:
@@ -408,3 +729,192 @@ def _workload_required(request: RunRequest) -> dict[str, int]:
         "repetitions": request.repetitions,
         "required_context_tokens": request.workload.required_context_tokens,
     }
+
+
+def _reserve_loopback_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        port = reservation.getsockname()[1]
+    return int(port)
+
+
+def _is_port_bind_failure(process: ProcessResult) -> bool:
+    output = f"{process.stdout}\n{process.stderr}".casefold()
+    return any(
+        marker in output
+        for marker in (
+            "address already in use",
+            "address in use",
+            "bind failed",
+            "failed to bind",
+            "wsaeaddrinuse",
+        )
+    )
+
+
+def _consume_background_task(task: asyncio.Task[ProcessResult]) -> None:
+    with suppress(asyncio.CancelledError):
+        task.exception()
+
+
+def _managed_process_is_running(process: ManagedProcess) -> bool:
+    return process.running
+
+
+def _context_validation_error(  # noqa: PLR0913, PLR0917
+    prompt_tokens: int | None,
+    generated_tokens: int | None,
+    requested_prompt_tokens: int,
+    requested_generation_tokens: int,
+    requested_context_tokens: int,
+    reported_context_tokens: int,
+) -> LlamaContextValidationError | None:
+    if prompt_tokens is None or generated_tokens is None:
+        return LlamaContextValidationError(
+            "llama-server did not report prompt and generated token usage"
+        )
+    if reported_context_tokens < requested_context_tokens:
+        return LlamaContextValidationError(
+            "llama-server reported less per-slot context than the workload requires"
+        )
+    if prompt_tokens < requested_prompt_tokens:
+        return LlamaContextValidationError(
+            "llama-server evaluated fewer prompt tokens than the workload requires"
+        )
+    if generated_tokens < requested_generation_tokens:
+        return LlamaContextValidationError(
+            "llama-server generated fewer tokens than the workload requires"
+        )
+    if prompt_tokens + generated_tokens > requested_context_tokens:
+        return LlamaContextValidationError(
+            "observed request exceeded the applied per-slot context requirement"
+        )
+    return None
+
+
+def _failed_server_validation(  # noqa: PLR0913
+    request: RunRequest,
+    *,
+    status: ServerValidationStatus,
+    error: Exception,
+    readiness_ms: float | None = None,
+    reported_context_tokens: int | None = None,
+    measurement: ServerStreamMeasurement | None = None,
+) -> ServerWorkloadValidation:
+    applied_context = None
+    if status is not ServerValidationStatus.UNAVAILABLE:
+        applied_context = request.workload.required_context_tokens * request.workload.concurrency
+    return ServerWorkloadValidation(
+        status=status,
+        requested_context_tokens=request.workload.required_context_tokens,
+        applied_context_tokens=applied_context,
+        reported_context_tokens=reported_context_tokens,
+        requested_prompt_tokens=max(request.workload.representative_prompt_tokens),
+        requested_generation_tokens=max(request.workload.generation_tokens),
+        observed_prompt_tokens=measurement.prompt_tokens if measurement is not None else None,
+        observed_generation_tokens=(
+            measurement.generated_tokens if measurement is not None else None
+        ),
+        context_validation_succeeded=False,
+        request_succeeded=measurement is not None,
+        readiness_ms=readiness_ms,
+        measurements=(measurement,) if measurement is not None else (),
+        error=f"{type(error).__name__}: {error}",
+    )
+
+
+def _combine_captures(*captures: TelemetryCapture) -> TelemetryCapture:
+    providers = tuple(
+        dict.fromkeys(
+            capture.availability.provider for capture in captures if capture.availability.available
+        )
+    )
+    available = any(capture.availability.available for capture in captures)
+    reasons = tuple(dict.fromkeys(capture.availability.reason for capture in captures))
+    return TelemetryCapture(
+        availability=TelemetryAvailability(
+            provider="+".join(providers) if providers else "unknown",
+            available=available,
+            reason="; ".join(reasons),
+            device_count=max(
+                (capture.availability.device_count for capture in captures),
+                default=0,
+            ),
+            platform=next(
+                (
+                    capture.availability.platform
+                    for capture in captures
+                    if capture.availability.platform is not None
+                ),
+                None,
+            ),
+        ),
+        samples=tuple(sample for capture in captures for sample in capture.samples),
+        errors=tuple(error for capture in captures for error in capture.errors),
+    )
+
+
+def _with_server_native_config(
+    native_config: dict[str, JsonValue], validation: ServerWorkloadValidation
+) -> dict[str, JsonValue]:
+    return _JSON_DICT_ADAPTER.validate_python(
+        native_config
+        | {
+            "server_validation": validation.model_dump(mode="json"),
+            "ttft_boundary": "request dispatch to first generated content event",
+        }
+    )
+
+
+def _server_invalidated_outcome(  # noqa: PLR0913 - canonical phase evidence is explicit
+    *,
+    process: ProcessResult,
+    processes: tuple[ProcessResult, ...],
+    request: RunRequest,
+    report: LlamaBenchReport,
+    resources: ResourceUsage,
+    native_config: dict[str, JsonValue],
+    phase: _ServerPhaseResult,
+) -> RunOutcome:
+    error = phase.error or RuntimeError("unknown llama-server validation failure")
+    return RunOutcome(
+        status=TrialStatus.INVALIDATED,
+        repetitions=request.repetitions,
+        native_config=native_config,
+        process=process,
+        processes=processes,
+        metrics=report.metrics,
+        repetition_metrics=report.repetition_metrics,
+        statistics=report.statistics,
+        resources=resources,
+        server_validation=phase.validation,
+        failure=TrialFailure(
+            classification=_classify_server_failure(error),
+            message=f"llama-server workload validation failed: {error}",
+            exit_code=phase.process.exit_code if phase.process is not None else None,
+            details={
+                "server_validation": phase.validation.model_dump(mode="json"),
+                "exception_type": type(error).__name__,
+            },
+        ),
+    )
+
+
+def _classify_server_failure(error: Exception) -> FailureClassification:
+    if isinstance(error, (LlamaServerRequestTimeoutError, LlamaServerShutdownTimeoutError)):
+        classification = FailureClassification.TIMEOUT
+    elif isinstance(error, LlamaServerProcessExitedError):
+        classification = FailureClassification.PROCESS_CRASH
+    elif isinstance(error, LlamaContextValidationError) or (
+        isinstance(error, LlamaServerHttpError) and "context" in str(error).casefold()
+    ):
+        classification = FailureClassification.CONTEXT_VALIDATION_FAILED
+    elif isinstance(error, LlamaServerProtocolError):
+        classification = FailureClassification.INVALID_OUTPUT
+    elif isinstance(error, (LlamaServerReadinessError, LlamaCppExecutionUnavailableError)):
+        classification = FailureClassification.SERVER_READINESS_FAILED
+    elif isinstance(error, LlamaServerHttpError):
+        classification = FailureClassification.SERVER_REQUEST_FAILED
+    else:
+        classification = FailureClassification.PROCESS_CRASH
+    return classification

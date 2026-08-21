@@ -26,7 +26,7 @@ from local_ai_autotuner.application.service import (
 )
 from local_ai_autotuner.domain.trials import TrialRecord
 from local_ai_autotuner.experiments.subprocess import SubprocessExecutor
-from local_ai_autotuner.experiments.telemetry import ProcessExecutor
+from local_ai_autotuner.experiments.telemetry import ManagedProcessExecutor
 from local_ai_autotuner.storage.sqlite import SQLiteTrialRepository
 from local_ai_autotuner.telemetry.providers import (
     NvmlTelemetryProvider,
@@ -70,7 +70,7 @@ def create_demo_service(
 async def create_baseline_service(
     configuration: BaselineConfiguration,
     *,
-    executor: ProcessExecutor | None = None,
+    executor: ManagedProcessExecutor | None = None,
     telemetry: TelemetryProvider | None = None,
     probe: LlamaCppRuntimeProbe | None = None,
 ) -> tuple[ApplicationService, DiagnosticSpec, LlamaCppRuntimeProbe]:
@@ -85,6 +85,10 @@ async def create_baseline_service(
     if "json" not in current_probe.supported_output_formats:
         raise ApplicationConfigurationError(
             "selected llama-bench does not advertise required JSON output"
+        )
+    if current_probe.binaries.server is None:
+        raise ApplicationConfigurationError(
+            "selected standalone llama.cpp directory does not provide llama-server"
         )
     database_path = configuration.database_path or _default_database_path()
     repository = SQLiteTrialRepository(database_path)

@@ -38,7 +38,7 @@ class AutoTunerApp(App[None]):
     #run-diagnostic, #run-real, #cancel-real { width: 100%; margin-top: 1; }
     #result { height: 3; margin-top: 1; color: $text-muted; }
     #real-warning { height: 3; color: $warning; }
-    #real-status, #real-metrics, #real-telemetry, #real-failure {
+    #real-status, #real-metrics, #real-telemetry, #real-warnings, #real-failure {
         height: auto; min-height: 2; margin-top: 1;
     }
     #real-failure { color: $error; }
@@ -94,6 +94,7 @@ class AutoTunerApp(App[None]):
             yield Static("Ready — select both paths and confirm execution.", id="real-status")
             yield Static("Metrics unavailable until a real run completes.", id="real-metrics")
             yield Static("Shared GPU memory telemetry: unavailable", id="real-telemetry")
+            yield Static("Warnings: unavailable until a real run completes.", id="real-warnings")
             yield Static("", id="real-failure")
         yield Footer()
 
@@ -142,6 +143,7 @@ class AutoTunerApp(App[None]):
             "Shared GPU memory telemetry: unavailable unless measured."
         )
         self.query_one("#real-failure", Static).update("")
+        self.query_one("#real-warnings", Static).update("Warnings: pending validation…")
         self._sync_real_controls()
         self._real_worker = self.run_worker(
             self._execute_real_baseline(configuration),
@@ -171,6 +173,7 @@ class AutoTunerApp(App[None]):
                 "Telemetry capture stopped by cancellation.\n"
                 "Shared GPU memory telemetry: unavailable."
             )
+            self.query_one("#real-warnings", Static).update("Warnings: cancelled")
             raise
         except Exception as exc:
             logger.exception("real baseline failed", extra={"event": "tui_real_baseline_failed"})
@@ -180,6 +183,7 @@ class AutoTunerApp(App[None]):
                 "Telemetry capture unavailable.\nShared GPU memory telemetry: unavailable."
             )
             self.query_one("#real-failure", Static).update(f"Failure: {exc}")
+            self.query_one("#real-warnings", Static).update("Warnings: baseline failed")
         else:
             self._render_real_result(result)
         finally:
@@ -188,8 +192,15 @@ class AutoTunerApp(App[None]):
             self._sync_real_controls()
 
     def _render_real_result(self, result: TrialRecord) -> None:
+        bench_status = "SUCCEEDED" if result.metrics is not None else result.status.value
+        server_status = (
+            result.server_validation.status.value
+            if result.server_validation is not None
+            else "unavailable"
+        )
         self.query_one("#real-status", Static).update(
-            f"{result.status.value} — Trial 0 / Native Baseline — {result.trial_id}"
+            f"{result.status.value} — Trial 0 / Native Baseline — {result.trial_id}\n"
+            f"llama-bench: {bench_status} | llama-server: {server_status}"
         )
         if result.metrics is None:
             metrics_text = "Metrics unavailable."
@@ -203,8 +214,22 @@ class AutoTunerApp(App[None]):
                 f"Prefill: {result.metrics.prefill_tokens_per_second:.2f} tokens/s | "
                 f"Decode: {result.metrics.decode_tokens_per_second:.2f} tokens/s | {ttft}"
             )
+        if result.server_validation is None:
+            metrics_text += (
+                f"\nRequired context: {result.workload.required_context_tokens} tokens | "
+                "Context validation: unavailable"
+            )
+        else:
+            context_status = (
+                "succeeded" if result.server_validation.context_validation_succeeded else "failed"
+            )
+            metrics_text += (
+                f"\nRequired context: {result.server_validation.requested_context_tokens} "
+                f"tokens | Context validation: {context_status}"
+            )
         self.query_one("#real-metrics", Static).update(metrics_text)
         self.query_one("#real-telemetry", Static).update(_format_resource_summary(result.resources))
+        self.query_one("#real-warnings", Static).update(_format_warnings(result))
         failure_text = ""
         if result.failure is not None:
             failure_text = (
@@ -264,6 +289,20 @@ def _format_resource_summary(resources: ResourceUsage | None) -> str:
         peaks.append(f"Peak process RAM: {_format_bytes(resources.peak_ram_bytes)}")
     if peaks:
         lines.append(" | ".join(peaks))
+    lines.append(
+        _format_memory_pair(
+            "Local GPU memory",
+            resources.peak_local_gpu_memory_bytes,
+            resources.minimum_local_gpu_memory_budget_bytes,
+        )
+    )
+    lines.append(
+        _format_memory_pair(
+            "Shared/non-local GPU memory",
+            resources.peak_non_local_gpu_memory_bytes,
+            resources.minimum_non_local_gpu_memory_budget_bytes,
+        )
+    )
 
     utilization = tuple(
         sample.gpu_utilization_percent
@@ -309,6 +348,34 @@ def _format_resource_summary(resources: ResourceUsage | None) -> str:
 
 def _format_bytes(value: int) -> str:
     return f"{value / 1024**3:.2f} GiB"
+
+
+def _format_memory_pair(label: str, usage: int | None, budget: int | None) -> str:
+    if usage is None or budget is None:
+        return f"{label}: unavailable"
+    return f"{label}: {_format_bytes(usage)} / {_format_bytes(budget)}"
+
+
+def _format_warnings(result: TrialRecord) -> str:
+    warnings: list[str] = []
+    if result.spill_diagnosis is not None and result.spill_diagnosis.derived is not None:
+        warnings.append(result.spill_diagnosis.derived.value)
+    if result.server_validation is not None and result.server_validation.error is not None:
+        warnings.append(result.server_validation.error)
+    if result.resources is not None and (
+        not result.resources.telemetry_available
+        or _is_degraded_telemetry_note(result.resources.telemetry_note)
+    ):
+        warnings.append(result.resources.telemetry_note)
+    return "Warnings: " + ("; ".join(warnings) if warnings else "none")
+
+
+def _is_degraded_telemetry_note(note: str) -> bool:
+    normalized = note.casefold()
+    return any(
+        marker in normalized
+        for marker in ("failed", "unavailable", "error", "sampling warning", "correlation")
+    )
 
 
 if __name__ == "__main__":

@@ -18,6 +18,8 @@ Runtime defaults are often good, and a manual setting that improves throughput m
 - Isolated child-process runners with watchdog handling
 - Persistent SQLite experiment and trial journal
 - One fixed short-chat llama.cpp baseline with native automatic settings
+- Supervised `llama-bench` plus loopback `llama-server` validation in one Trial 0
+- Windows DXGI/D3DKMT target-process local and non-local memory-budget telemetry
 - Deterministic fake runner for safe development
 - Shared application services for Typer CLI and Textual TUI
 - Stable JSON Schema interchange artifacts
@@ -53,7 +55,7 @@ uv run python -m local_ai_autotuner.tui.app
 The inspect command reads a local artifact. AutoTuner never downloads models or runtimes.
 
 The real baseline requires a user-supplied GGUF file, an explicit standalone llama.cpp
-directory, and the `--execute` opt-in flag:
+directory containing both `llama-bench` and `llama-server`, and the `--execute` opt-in flag:
 
 ```powershell
 uv run autotune baseline C:\models\model.gguf `
@@ -63,10 +65,22 @@ uv run autotune baseline C:\models\model.gguf `
   --execute
 ```
 
-This command loads the model and consumes CPU, GPU, and RAM. It runs the fixed
-`short-chat-baseline-v1` workload as Trial 0 with llama.cpp's native automatic settings;
-it performs no tuning or search. Omit `--execute` to confirm that the safety refusal is
-working. Add `--json` to emit the complete persisted trial record.
+This command loads the model twice across two bounded phases and consumes CPU, GPU, and RAM.
+`llama-bench` provides native prefill/decode repetitions. A supervised loopback-only
+`llama-server` then applies the required context and streams one representative request to
+validate workload fit and measure request-boundary TTFT. It reads `/props` to confirm the
+reported per-slot context, uses `/tokenize` to construct the exact prompt-token count, and asks
+the authenticated ephemeral loopback endpoint for the full generation with EOS suppression. On
+Windows, DXGI discovers adapter identity/capacity while D3DKMT queries local and non-local
+budgets and usage for the supervised llama child PID; optional NVML adds utilization,
+temperature, power, and clocks. The result remains one persisted Trial 0 with llama.cpp's
+native automatic settings. It performs no tuning or search. Omit `--execute` to confirm that
+the safety refusal is working. Add `--json` to emit the complete persisted trial record.
+
+Shared-memory spill is never inferred from a single counter. AutoTuner emits
+`PROBABLE_SHARED_MEMORY_SPILL` only when local-memory pressure, non-local growth, and a severe
+server-versus-benchmark decode slowdown all agree. Raw observations remain separate from that
+derived diagnosis.
 
 ## Development
 

@@ -20,11 +20,13 @@ from local_ai_autotuner.domain.configuration import CanonicalConfig
 from local_ai_autotuner.domain.identity import GpuDevice
 from local_ai_autotuner.domain.trials import (
     FailureClassification,
+    ServerValidationStatus,
     TelemetrySample,
     TrialStatus,
 )
 from local_ai_autotuner.experiments.runner import RunRequest
 from local_ai_autotuner.experiments.subprocess import (
+    ManagedProcess,
     ProcessRequest,
     ProcessResult,
     SubprocessExecutor,
@@ -39,11 +41,17 @@ class FixtureExecutor:
         *,
         delay: float = 0,
         pid_file: Path | None = None,
+        server_mode: str = "normal",
+        server_pid_file: Path | None = None,
     ) -> None:
         self.mode = mode
         self.delay = delay
         self.pid_file = pid_file
+        self.server_mode = server_mode
+        self.server_pid_file = server_pid_file
         self.requests: list[ProcessRequest] = []
+        self.started_requests: list[ProcessRequest] = []
+        self._server_start_count = 0
         self._executor = SubprocessExecutor()
 
     async def run(self, request: ProcessRequest) -> ProcessResult:
@@ -69,6 +77,58 @@ class FixtureExecutor:
         if self.pid_file is not None:
             fixture_arguments += ("--pid-file", str(self.pid_file))
         return await self._executor.run(
+            request.model_copy(update={"arguments": fixture_arguments, "cwd": Path.cwd()})
+        )
+
+    async def start(self, request: ProcessRequest) -> ManagedProcess:
+        arguments = request.arguments
+        if "--n-prompt" in arguments:
+            self.requests.append(request)
+            fixture_arguments = (
+                sys.executable,
+                "-m",
+                "tests.integration.experiments.llama_bench_process",
+                "--mode",
+                self.mode,
+                "--prompt",
+                arguments[arguments.index("--n-prompt") + 1],
+                "--generation",
+                arguments[arguments.index("--n-gen") + 1],
+                "--repetitions",
+                arguments[arguments.index("--repetitions") + 1],
+                "--model",
+                arguments[arguments.index("--model") + 1],
+                "--delay",
+                str(self.delay),
+            )
+            if self.pid_file is not None:
+                fixture_arguments += ("--pid-file", str(self.pid_file))
+            return await self._executor.start(
+                request.model_copy(update={"arguments": fixture_arguments, "cwd": Path.cwd()})
+            )
+        self.started_requests.append(request)
+        self._server_start_count += 1
+        effective_server_mode = self.server_mode
+        if self.server_mode == "bind_failure_once" and self._server_start_count == 1:
+            effective_server_mode = "bind_failure"
+        elif self.server_mode == "bind_failure_once":
+            effective_server_mode = "normal"
+        fixture_arguments = (
+            sys.executable,
+            "-m",
+            "tests.integration.experiments.llama_server_process",
+            "--mode",
+            effective_server_mode,
+            "--port",
+            arguments[arguments.index("--port") + 1],
+            "--ctx-size",
+            arguments[arguments.index("--ctx-size") + 1],
+            "--parallel",
+            arguments[arguments.index("--parallel") + 1],
+        )
+        if self.server_pid_file is not None:
+            fixture_arguments += ("--pid-file", str(self.server_pid_file))
+        return await self._executor.start(
             request.model_copy(update={"arguments": fixture_arguments, "cwd": Path.cwd()})
         )
 
@@ -137,7 +197,10 @@ def _adapter(
     max_output_bytes: int = 1024 * 1024,
 ) -> LlamaCppAdapter:
     return LlamaCppAdapter(
-        binaries=LlamaCppBinaries(bench=Path("C:/standalone/llama-bench.exe")),
+        binaries=LlamaCppBinaries(
+            bench=Path("C:/standalone/llama-bench.exe"),
+            server=Path("C:/standalone/llama-server.exe"),
+        ),
         runtime_version="unprobed",
         executor=executor,
         telemetry=telemetry,
@@ -145,6 +208,9 @@ def _adapter(
             timeout_seconds=timeout_seconds,
             max_output_bytes=max_output_bytes,
             telemetry_interval_seconds=0.01,
+            readiness_timeout_seconds=1.0,
+            request_timeout_seconds=0.25,
+            shutdown_timeout_seconds=2,
         ),
     )
 
@@ -160,13 +226,14 @@ async def test_real_adapter_runs_one_native_json_benchmark_and_captures_telemetr
 
     assert outcome.status is TrialStatus.SUCCEEDED
     assert len(executor.requests) == 1
+    assert len(executor.started_requests) == 1
     launched = executor.requests[0].arguments
     assert launched[-2:] == ("--output", "json")
     assert "--no-warmup" not in launched
     assert outcome.repetitions == 3
     assert len(outcome.repetition_metrics) == 3
     assert outcome.metrics is not None
-    assert outcome.metrics.ttft_ms is None
+    assert outcome.metrics.ttft_ms is not None
     assert outcome.statistics is not None
     assert not outcome.statistics.unstable
     assert outcome.native_config["runtime_mode"] == "NATIVE_AUTO"
@@ -180,6 +247,69 @@ async def test_real_adapter_runs_one_native_json_benchmark_and_captures_telemetr
     assert outcome.resources.peak_ram_bytes is None
     assert not outcome.resources.shared_gpu_memory_available
     assert outcome.resources.telemetry_provider == "NVML"
+    assert outcome.server_validation is not None
+    assert outcome.server_validation.status is ServerValidationStatus.SUCCEEDED
+    assert outcome.server_validation.context_validation_succeeded
+    assert outcome.server_validation.applied_context_tokens == 8192
+    assert outcome.server_validation.measurements[0].ttft_ms > 0
+    assert len(outcome.processes) == 2
+
+
+@pytest.mark.asyncio
+async def test_server_retries_a_raced_ephemeral_port_and_preserves_both_processes(
+    tmp_path: Path,
+) -> None:
+    executor = FixtureExecutor("success", server_mode="bind_failure_once")
+
+    outcome = await _adapter(executor).run(_request(tmp_path))
+
+    assert outcome.status is TrialStatus.SUCCEEDED
+    assert len(executor.started_requests) == 2
+    assert len(outcome.processes) == 3
+    assert outcome.processes[1].exit_code == 98
+    assert "address already in use" in outcome.processes[1].stderr
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("server_mode", "classification"),
+    [
+        ("readiness_failure", FailureClassification.SERVER_READINESS_FAILED),
+        ("request_timeout", FailureClassification.TIMEOUT),
+        ("crash", FailureClassification.PROCESS_CRASH),
+        ("context_failure", FailureClassification.CONTEXT_VALIDATION_FAILED),
+        ("malformed", FailureClassification.INVALID_OUTPUT),
+    ],
+)
+async def test_real_adapter_invalidates_when_server_validation_fails(
+    tmp_path: Path,
+    server_mode: str,
+    classification: FailureClassification,
+) -> None:
+    outcome = await _adapter(FixtureExecutor("success", server_mode=server_mode)).run(
+        _request(tmp_path)
+    )
+
+    assert outcome.status is TrialStatus.INVALIDATED
+    assert outcome.failure is not None
+    assert outcome.failure.classification is classification
+    assert outcome.server_validation is not None
+    assert outcome.server_validation.status is ServerValidationStatus.FAILED
+    assert not outcome.server_validation.context_validation_succeeded
+    assert len(outcome.processes) == 2
+
+
+@pytest.mark.asyncio
+async def test_real_adapter_measures_delayed_first_token_from_server_fixture(
+    tmp_path: Path,
+) -> None:
+    outcome = await _adapter(FixtureExecutor("success", server_mode="delayed")).run(
+        _request(tmp_path)
+    )
+
+    assert outcome.status is TrialStatus.SUCCEEDED
+    assert outcome.server_validation is not None
+    assert outcome.server_validation.measurements[0].ttft_ms >= 60
 
 
 @pytest.mark.asyncio
@@ -270,6 +400,28 @@ async def _wait_for_exit(pid: int) -> None:
 async def test_cancelling_real_adapter_cleans_up_the_child_process(tmp_path: Path) -> None:
     pid_file = tmp_path / "llama-bench.pid"
     executor = FixtureExecutor("hang", pid_file=pid_file)
+    task = asyncio.create_task(_adapter(executor, timeout_seconds=30).run(_request(tmp_path)))
+    await _wait_for_file(pid_file)
+    pid = int(pid_file.read_text(encoding="utf-8"))
+
+    try:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await _wait_for_exit(pid)
+    finally:
+        if _process_exists(pid):
+            os.kill(pid, signal.SIGTERM)
+
+
+@pytest.mark.asyncio
+async def test_cancelling_during_server_request_cleans_up_llama_server(tmp_path: Path) -> None:
+    pid_file = tmp_path / "llama-server.pid"
+    executor = FixtureExecutor(
+        "success",
+        server_mode="request_timeout",
+        server_pid_file=pid_file,
+    )
     task = asyncio.create_task(_adapter(executor, timeout_seconds=30).run(_request(tmp_path)))
     await _wait_for_file(pid_file)
     pid = int(pid_file.read_text(encoding="utf-8"))

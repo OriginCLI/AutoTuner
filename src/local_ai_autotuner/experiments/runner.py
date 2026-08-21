@@ -15,6 +15,8 @@ from local_ai_autotuner.domain.trials import (
     MeasurementStatistics,
     PerformanceMetrics,
     ResourceUsage,
+    ServerWorkloadValidation,
+    SpillDiagnosis,
     TrialFailure,
     TrialStatus,
 )
@@ -43,7 +45,10 @@ class RunOutcome(DomainModel):
     repetition_metrics: tuple[PerformanceMetrics, ...] = ()
     statistics: MeasurementStatistics | None = None
     resources: ResourceUsage | None = None
+    spill_diagnosis: SpillDiagnosis | None = None
+    server_validation: ServerWorkloadValidation | None = None
     failure: TrialFailure | None = None
+    processes: tuple[ProcessResult, ...] = ()
 
     @model_validator(mode="after")
     def validate_terminal_outcome(self) -> RunOutcome:

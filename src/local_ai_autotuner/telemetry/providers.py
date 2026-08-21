@@ -5,15 +5,13 @@ from __future__ import annotations
 from datetime import datetime
 from importlib import import_module
 from types import ModuleType
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from local_ai_autotuner.domain.identity import GpuDevice
 from local_ai_autotuner.domain.trials import TelemetrySample
+from local_ai_autotuner.telemetry.dxgi import DxgiTelemetryProvider
+from local_ai_autotuner.telemetry.exceptions import TelemetryUnavailableError
 from local_ai_autotuner.telemetry.models import GpuTelemetryReading, TelemetryAvailability
-
-
-class TelemetryUnavailableError(RuntimeError):
-    """The requested telemetry provider cannot collect samples."""
 
 
 class NvmlBackend(Protocol):
@@ -40,6 +38,15 @@ class TelemetryProvider(Protocol):
     def hardware_devices(self) -> tuple[GpuDevice, ...]: ...
 
     def close(self) -> None: ...
+
+
+@runtime_checkable
+class ProcessTelemetryProvider(Protocol):
+    """Optional provider capability for one explicit supervised child PID."""
+
+    def sample_process(
+        self, timestamp: datetime, process_id: int
+    ) -> tuple[TelemetrySample, ...]: ...
 
 
 class NullTelemetryProvider:
@@ -110,6 +117,7 @@ class NvmlTelemetryProvider:
                 TelemetrySample(
                     timestamp=timestamp,
                     gpu_index=reading.gpu_index,
+                    telemetry_sources=("NVML",),
                     gpu_memory_used_bytes=reading.memory_used_bytes,
                     gpu_utilization_percent=reading.utilization_percent,
                     temperature_c=reading.temperature_c,
@@ -135,24 +143,192 @@ class NvmlTelemetryProvider:
 
 
 class WindowsTelemetryProvider:
-    """Windows telemetry boundary that can later compose NVML and DXGI."""
+    """Compose complementary NVML and DXGI observations on Windows."""
 
-    def __init__(self, *, delegate: TelemetryProvider) -> None:
+    def __init__(
+        self,
+        *,
+        delegate: TelemetryProvider,
+        dxgi: TelemetryProvider | None = None,
+    ) -> None:
+        if dxgi is None:
+            dxgi = DxgiTelemetryProvider()
         self._delegate = delegate
+        self._dxgi = dxgi
+        self._sampling_errors: tuple[str, ...] = ()
 
     def availability(self) -> TelemetryAvailability:
-        return self._delegate.availability().model_copy(
-            update={"platform": "windows", "future_provider": "DXGI"}
+        delegate = _safe_availability(self._delegate, "NVML")
+        dxgi = _safe_availability(self._dxgi, "DXGI")
+        available = tuple(item for item in (delegate, dxgi) if item.available)
+        provider = "+".join(item.provider for item in available) or "Windows telemetry"
+        reasons = [f"{delegate.provider}: {delegate.reason}", f"{dxgi.provider}: {dxgi.reason}"]
+        mapping, mapping_error = self._adapter_mapping()
+        if delegate.available and dxgi.available and mapping is None:
+            reasons.append("adapter correlation unavailable; sources remain separate")
+        if mapping_error is not None:
+            reasons.append(mapping_error)
+        reasons.extend(self._sampling_errors)
+        return TelemetryAvailability(
+            provider=provider,
+            available=bool(available),
+            reason="; ".join(reasons),
+            device_count=max((item.device_count for item in available), default=0),
+            platform="windows",
         )
 
     def sample(self, timestamp: datetime) -> tuple[TelemetrySample, ...]:
-        return self._delegate.sample(timestamp)
+        return self._sample(timestamp, process_id=None)
+
+    def sample_process(self, timestamp: datetime, process_id: int) -> tuple[TelemetrySample, ...]:
+        """Compose generic NVML data with target-process WDDM memory facts."""
+
+        if process_id <= 0:
+            raise ValueError("target process id must be positive")
+        return self._sample(timestamp, process_id=process_id)
+
+    def _sample(
+        self, timestamp: datetime, *, process_id: int | None
+    ) -> tuple[TelemetrySample, ...]:
+        delegate_samples, delegate_error = _safe_sample(self._delegate, timestamp)
+        if process_id is None:
+            dxgi_samples, dxgi_error = _safe_sample(self._dxgi, timestamp)
+        else:
+            dxgi_samples, dxgi_error = _safe_process_sample(
+                self._dxgi,
+                timestamp,
+                process_id,
+            )
+        mapping, mapping_error = self._adapter_mapping()
+        self._sampling_errors = tuple(
+            error for error in (delegate_error, dxgi_error, mapping_error) if error is not None
+        )
+        if not delegate_samples and not dxgi_samples:
+            reason = "; ".join(self._sampling_errors) or self.availability().reason
+            raise TelemetryUnavailableError(reason)
+        if not delegate_samples or not dxgi_samples or mapping is None:
+            return delegate_samples + dxgi_samples
+        delegate_by_index = {sample.gpu_index: sample for sample in delegate_samples}
+        dxgi_by_index = {sample.gpu_index: sample for sample in dxgi_samples}
+        merged: list[TelemetrySample] = []
+        used_dxgi: set[int] = set()
+        for delegate_index, dxgi_index in mapping.items():
+            delegate_sample = delegate_by_index.get(delegate_index)
+            dxgi_sample = dxgi_by_index.get(dxgi_index)
+            if delegate_sample is None or dxgi_sample is None:
+                continue
+            merged.append(_merge_gpu_samples(delegate_sample, dxgi_sample))
+            used_dxgi.add(dxgi_index)
+        merged.extend(sample for sample in delegate_samples if sample.gpu_index not in mapping)
+        merged.extend(sample for sample in dxgi_samples if sample.gpu_index not in used_dxgi)
+        return tuple(merged)
 
     def hardware_devices(self) -> tuple[GpuDevice, ...]:
-        return self._delegate.hardware_devices()
+        delegated, _delegate_error = _safe_hardware_devices(self._delegate)
+        dxgi, _dxgi_error = _safe_hardware_devices(self._dxgi)
+        return delegated or dxgi
 
     def close(self) -> None:
         self._delegate.close()
+        self._dxgi.close()
+
+    def _adapter_mapping(self) -> tuple[dict[int, int] | None, str | None]:
+        delegate_devices, delegate_error = _safe_hardware_devices(self._delegate)
+        dxgi_devices, dxgi_error = _safe_hardware_devices(self._dxgi)
+        errors = tuple(error for error in (delegate_error, dxgi_error) if error is not None)
+        mapping_error = "; ".join(errors) if errors else None
+        if not delegate_devices or not dxgi_devices:
+            return None, mapping_error
+        mapping: dict[int, int] = {}
+        used_dxgi: set[int] = set()
+        for delegated in delegate_devices:
+            candidates = tuple(
+                candidate
+                for candidate in dxgi_devices
+                if candidate.index not in used_dxgi and _same_adapter(delegated, candidate)
+            )
+            if len(candidates) != 1:
+                return None, mapping_error
+            match = candidates[0]
+            mapping[delegated.index] = match.index
+            used_dxgi.add(match.index)
+        complete = mapping if len(mapping) == len(dxgi_devices) else None
+        return complete, mapping_error
+
+
+def _safe_availability(provider: TelemetryProvider, name: str) -> TelemetryAvailability:
+    try:
+        return provider.availability()
+    except Exception as exc:  # platform telemetry may expose backend-specific failures
+        return TelemetryAvailability(
+            provider=name,
+            available=False,
+            reason=f"availability failed: {type(exc).__name__}: {exc}",
+            platform="windows",
+        )
+
+
+def _safe_sample(
+    provider: TelemetryProvider, timestamp: datetime
+) -> tuple[tuple[TelemetrySample, ...], str | None]:
+    availability = _safe_availability(provider, type(provider).__name__)
+    if not availability.available:
+        return (), f"{availability.provider}: {availability.reason}"
+    try:
+        return provider.sample(timestamp), None
+    except Exception as exc:  # platform telemetry may expose backend-specific failures
+        return (), f"{availability.provider}: {type(exc).__name__}: {exc}"
+
+
+def _safe_process_sample(
+    provider: TelemetryProvider,
+    timestamp: datetime,
+    process_id: int,
+) -> tuple[tuple[TelemetrySample, ...], str | None]:
+    availability = _safe_availability(provider, type(provider).__name__)
+    if not availability.available:
+        return (), f"{availability.provider}: {availability.reason}"
+    if not isinstance(provider, ProcessTelemetryProvider):
+        return (), f"{availability.provider}: target-process sampling is unavailable"
+    try:
+        return provider.sample_process(timestamp, process_id), None
+    except Exception as exc:  # WDDM calls expose NTSTATUS and loader-specific failures
+        return (), f"{availability.provider}: {type(exc).__name__}: {exc}"
+
+
+def _safe_hardware_devices(
+    provider: TelemetryProvider,
+) -> tuple[tuple[GpuDevice, ...], str | None]:
+    try:
+        return provider.hardware_devices(), None
+    except Exception as exc:  # identity APIs can fail independently of sampling
+        return (), f"adapter identity failed: {type(exc).__name__}: {exc}"
+
+
+def _same_adapter(left: GpuDevice, right: GpuDevice) -> bool:
+    return (
+        left.vendor.casefold() == right.vendor.casefold()
+        and left.memory_total_bytes == right.memory_total_bytes
+    )
+
+
+def _merge_gpu_samples(nvml: TelemetrySample, dxgi: TelemetrySample) -> TelemetrySample:
+    return dxgi.model_copy(
+        update={
+            "gpu_index": nvml.gpu_index,
+            "telemetry_sources": tuple(
+                dict.fromkeys(nvml.telemetry_sources + dxgi.telemetry_sources)
+            ),
+            "process_rss_bytes": nvml.process_rss_bytes,
+            "system_ram_used_bytes": nvml.system_ram_used_bytes,
+            "gpu_memory_used_bytes": nvml.gpu_memory_used_bytes,
+            "gpu_utilization_percent": nvml.gpu_utilization_percent,
+            "temperature_c": nvml.temperature_c,
+            "power_watts": nvml.power_watts,
+            "graphics_clock_mhz": nvml.graphics_clock_mhz,
+            "memory_clock_mhz": nvml.memory_clock_mhz,
+        }
+    )
 
 
 class _PynvmlBackend:

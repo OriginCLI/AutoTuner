@@ -28,12 +28,43 @@ class FailureClassification(StrEnum):
     HANG = "HANG"
     DRIVER_RESET_SUSPECTED = "DRIVER_RESET_SUSPECTED"
     INVALID_OUTPUT = "INVALID_OUTPUT"
+    SERVER_READINESS_FAILED = "SERVER_READINESS_FAILED"
+    SERVER_REQUEST_FAILED = "SERVER_REQUEST_FAILED"
+    CONTEXT_VALIDATION_FAILED = "CONTEXT_VALIDATION_FAILED"
     THERMAL_INVALIDATION = "THERMAL_INVALIDATION"
     MEASUREMENT_INVALID = "MEASUREMENT_INVALID"
     CANCELLED = "CANCELLED"
 
 
 FAILURE_CLASSIFICATIONS: frozenset[FailureClassification] = frozenset(FailureClassification)
+
+
+class SpillDiagnosisClassification(StrEnum):
+    """Conservative diagnoses derived from observed measurements."""
+
+    PROBABLE_SHARED_MEMORY_SPILL = "PROBABLE_SHARED_MEMORY_SPILL"
+
+
+class ServerValidationStatus(StrEnum):
+    """Lifecycle of the complementary llama-server workload phase."""
+
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
+    UNAVAILABLE = "UNAVAILABLE"
+
+
+class GpuMemoryUsageScope(StrEnum):
+    """Process ownership of local/non-local WDDM usage fields."""
+
+    CALLING_PROCESS = "CALLING_PROCESS"
+    TARGET_PROCESS = "TARGET_PROCESS"
+
+
+class TelemetryPhase(StrEnum):
+    """Measurement phase that produced one telemetry sample."""
+
+    LLAMA_BENCH = "LLAMA_BENCH"
+    LLAMA_SERVER_REQUEST = "LLAMA_SERVER_REQUEST"
 
 
 class TrialStatus(StrEnum):
@@ -52,6 +83,90 @@ class PerformanceMetrics(DomainModel):
     decode_tokens_per_second: float = Field(gt=0)
     prefill_tokens_per_second: float = Field(gt=0)
     ttft_ms: float | None = Field(default=None, gt=0)
+
+
+class NativeServerTiming(DomainModel):
+    """Timing facts reported by llama-server, kept separate from wall-clock timing."""
+
+    cached_prompt_tokens: int | None = Field(default=None, ge=0)
+    prompt_tokens: int | None = Field(default=None, ge=0)
+    prompt_ms: float | None = Field(default=None, ge=0)
+    prefill_tokens_per_second: float | None = Field(default=None, gt=0)
+    generated_tokens: int | None = Field(default=None, ge=0)
+    generation_ms: float | None = Field(default=None, ge=0)
+    decode_tokens_per_second: float | None = Field(default=None, gt=0)
+
+
+class ServerStreamMeasurement(DomainModel):
+    """One externally timed streaming request plus optional native server timing."""
+
+    request_started_at: datetime
+    first_content_at: datetime
+    completed_at: datetime
+    ttft_ms: float = Field(ge=0)
+    generation_duration_ms: float = Field(ge=0)
+    wall_clock_decode_tokens: int | None = Field(default=None, ge=1)
+    wall_clock_decode_tokens_per_second: float | None = Field(default=None, gt=0)
+    generated_content_events: int = Field(ge=1)
+    generated_text_characters: int = Field(ge=1)
+    prompt_tokens: int | None = Field(default=None, ge=0)
+    generated_tokens: int | None = Field(default=None, ge=0)
+    native_timing: NativeServerTiming | None = None
+    timing_boundary: str = Field(min_length=1)
+
+    @field_validator("request_started_at", "first_content_at", "completed_at")
+    @classmethod
+    def stream_timestamps_must_be_timezone_aware(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("stream timestamps must be timezone-aware")
+        return value
+
+    @model_validator(mode="after")
+    def stream_timestamps_must_be_chronological(self) -> "ServerStreamMeasurement":
+        if not self.request_started_at <= self.first_content_at <= self.completed_at:
+            raise ValueError("stream timestamps must be chronological")
+        return self
+
+
+class ServerWorkloadValidation(DomainModel):
+    """Applied context and request evidence from the llama-server phase."""
+
+    status: ServerValidationStatus
+    requested_context_tokens: int = Field(gt=0)
+    applied_context_tokens: int | None = Field(default=None, gt=0)
+    reported_context_tokens: int | None = Field(default=None, gt=0)
+    requested_prompt_tokens: int = Field(gt=0)
+    requested_generation_tokens: int = Field(gt=0)
+    observed_prompt_tokens: int | None = Field(default=None, ge=0)
+    observed_generation_tokens: int | None = Field(default=None, ge=0)
+    context_validation_succeeded: bool = False
+    request_succeeded: bool = False
+    readiness_ms: float | None = Field(default=None, ge=0)
+    measurements: tuple[ServerStreamMeasurement, ...] = ()
+    error: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def validate_server_phase(self) -> "ServerWorkloadValidation":
+        if self.status is ServerValidationStatus.SUCCEEDED:
+            if (
+                self.applied_context_tokens is None
+                or self.applied_context_tokens < self.requested_context_tokens
+                or self.reported_context_tokens is None
+                or self.reported_context_tokens < self.requested_context_tokens
+                or not self.context_validation_succeeded
+                or not self.request_succeeded
+                or self.readiness_ms is None
+                or not self.measurements
+            ):
+                raise ValueError(
+                    "successful server validation requires applied context, "
+                    "readiness, and measurement"
+                )
+            if self.error is not None:
+                raise ValueError("successful server validation cannot contain an error")
+        elif self.error is None:
+            raise ValueError("failed or unavailable server validation requires an error")
+        return self
 
 
 class MetricDistribution(DomainModel):
@@ -94,10 +209,24 @@ class TelemetrySample(DomainModel):
 
     timestamp: datetime
     gpu_index: int | None = Field(default=None, ge=0)
+    adapter_luid: str | None = Field(default=None, min_length=1)
+    telemetry_sources: tuple[str, ...] = ()
+    telemetry_phase: TelemetryPhase | None = None
+    gpu_memory_process_id: int | None = Field(default=None, gt=0)
+    gpu_memory_usage_scope: GpuMemoryUsageScope | None = None
     process_rss_bytes: int | None = Field(default=None, ge=0)
     system_ram_used_bytes: int | None = Field(default=None, ge=0)
     gpu_memory_used_bytes: int | None = Field(default=None, ge=0)
     shared_memory_bytes: int | None = Field(default=None, ge=0)
+    physical_dedicated_memory_bytes: int | None = Field(default=None, ge=0)
+    local_memory_budget_bytes: int | None = Field(default=None, ge=0)
+    local_memory_usage_bytes: int | None = Field(default=None, ge=0)
+    local_available_for_reservation_bytes: int | None = Field(default=None, ge=0)
+    local_current_reservation_bytes: int | None = Field(default=None, ge=0)
+    non_local_memory_budget_bytes: int | None = Field(default=None, ge=0)
+    non_local_memory_usage_bytes: int | None = Field(default=None, ge=0)
+    non_local_available_for_reservation_bytes: int | None = Field(default=None, ge=0)
+    non_local_current_reservation_bytes: int | None = Field(default=None, ge=0)
     gpu_utilization_percent: float | None = Field(default=None, ge=0, le=100)
     temperature_c: float | None = None
     power_watts: float | None = Field(default=None, ge=0)
@@ -117,11 +246,43 @@ class ResourceUsage(DomainModel):
 
     peak_ram_bytes: int | None = Field(default=None, ge=0)
     peak_vram_bytes: int | None = Field(default=None, ge=0)
+    peak_local_gpu_memory_bytes: int | None = Field(default=None, ge=0)
+    minimum_local_gpu_memory_budget_bytes: int | None = Field(default=None, ge=0)
+    peak_non_local_gpu_memory_bytes: int | None = Field(default=None, ge=0)
+    minimum_non_local_gpu_memory_budget_bytes: int | None = Field(default=None, ge=0)
     telemetry: tuple[TelemetrySample, ...] = ()
     telemetry_provider: str = Field(default="unknown", min_length=1)
     telemetry_available: bool = False
     telemetry_note: str = Field(default="telemetry was not recorded", min_length=1)
     shared_gpu_memory_available: bool = False
+
+
+class SpillObservedFacts(DomainModel):
+    """Measurements and thresholds used by the spill classifier."""
+
+    adapter_luid: str | None = None
+    process_id: int | None = Field(default=None, gt=0)
+    telemetry_phase: TelemetryPhase | None = None
+    peak_local_usage_bytes: int | None = Field(default=None, ge=0)
+    minimum_local_budget_bytes: int | None = Field(default=None, ge=0)
+    local_pressure_ratio: float | None = Field(default=None, ge=0)
+    non_local_initial_bytes: int | None = Field(default=None, ge=0)
+    non_local_peak_bytes: int | None = Field(default=None, ge=0)
+    non_local_growth_bytes: int | None = Field(default=None, ge=0)
+    benchmark_decode_tokens_per_second: float | None = Field(default=None, gt=0)
+    server_decode_tokens_per_second: float | None = Field(default=None, gt=0)
+    throughput_ratio: float | None = Field(default=None, ge=0)
+    local_pressure_threshold: float = Field(ge=0, le=1)
+    non_local_growth_threshold_bytes: int | None = Field(default=None, ge=0)
+    throughput_ratio_threshold: float = Field(ge=0, le=1)
+
+
+class SpillDiagnosis(DomainModel):
+    """Observed facts kept separate from an optional derived spill diagnosis."""
+
+    observed: SpillObservedFacts
+    derived: SpillDiagnosisClassification | None = None
+    reason: str = Field(min_length=1)
 
 
 class TrialFailure(DomainModel):
@@ -172,8 +333,11 @@ class TrialRecord(DomainModel):
     repetition_metrics: tuple[PerformanceMetrics, ...] = ()
     statistics: MeasurementStatistics | None = None
     resources: ResourceUsage | None = None
+    spill_diagnosis: SpillDiagnosis | None = None
+    server_validation: ServerWorkloadValidation | None = None
     failure: TrialFailure | None = None
     process: ProcessEvidence | None = None
+    processes: tuple[ProcessEvidence, ...] = ()
 
     @field_validator("created_at", "started_at", "finished_at")
     @classmethod
@@ -256,8 +420,11 @@ class TrialRecord(DomainModel):
                 bool(self.repetition_metrics),
                 self.statistics is not None,
                 self.resources is not None,
+                self.spill_diagnosis is not None,
+                self.server_validation is not None,
                 self.failure is not None,
                 self.process is not None,
+                bool(self.processes),
             )
         ):
             raise ValueError(f"{state} trials cannot contain terminal evidence")

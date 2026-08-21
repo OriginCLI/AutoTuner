@@ -6,14 +6,14 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from tests.factories import make_trial
+from tests.factories import make_real_trial, make_trial
 from textual.widgets import Button, Checkbox, Input, Static
 
 from local_ai_autotuner.application.baseline import BaselineConfiguration
 from local_ai_autotuner.application.factory import create_demo_service
 from local_ai_autotuner.application.models import DiagnosticSpec
 from local_ai_autotuner.application.service import ApplicationService
-from local_ai_autotuner.domain.trials import TelemetrySample, TrialRecord, TrialStatus
+from local_ai_autotuner.domain.trials import TrialRecord, TrialStatus
 from local_ai_autotuner.tui.app import AutoTunerApp
 
 
@@ -137,7 +137,11 @@ async def test_tui_shows_running_real_metrics_and_unavailable_shared_memory() ->
         metrics = str(app.query_one("#real-metrics", Static).content)
         assert "Prefill: 920.25 tokens/s" in metrics
         assert "Decode: 55.50 tokens/s" in metrics
-        assert "TTFT: unavailable" in metrics
+        assert "TTFT: 40.00 ms" in metrics
+        assert "llama-bench: SUCCEEDED" in str(app.query_one("#real-status", Static).content)
+        assert "llama-server: SUCCEEDED" in str(app.query_one("#real-status", Static).content)
+        assert "Required context: 8192 tokens" in metrics
+        assert "Context validation: succeeded" in metrics
         telemetry = str(app.query_one("#real-telemetry", Static).content)
         assert "NVML" in telemetry
         assert "samples: 1" in telemetry
@@ -147,7 +151,10 @@ async def test_tui_shows_running_real_metrics_and_unavailable_shared_memory() ->
         assert "power: 185.0 W" in telemetry
         assert "graphics clock: 1800 MHz" in telemetry
         assert "memory clock: 9500 MHz" in telemetry
-        assert "Shared GPU memory telemetry: unavailable" in telemetry
+        assert "Local GPU memory: 20.00 GiB / 22.00 GiB" in telemetry
+        assert "Shared/non-local GPU memory: 3.00 GiB / 31.00 GiB" in telemetry
+        assert "Peak process RAM: 3.00 GiB" in telemetry
+        assert "Warnings: none" in str(app.query_one("#real-warnings", Static).content)
 
 
 @pytest.mark.asyncio
@@ -231,33 +238,7 @@ async def _successful_baseline(_configuration: BaselineConfiguration) -> TrialRe
 
 
 def _real_success() -> TrialRecord:
-    trial = make_trial(status=TrialStatus.SUCCEEDED)
-    assert trial.metrics is not None
-    assert trial.resources is not None
-    telemetry = TelemetrySample(
-        timestamp=trial.created_at,
-        gpu_index=0,
-        gpu_memory_used_bytes=8 * 1024**3,
-        gpu_utilization_percent=72,
-        temperature_c=63,
-        power_watts=185,
-        graphics_clock_mhz=1800,
-        memory_clock_mhz=9500,
-    )
-    resources = trial.resources.model_copy(
-        update={
-            "telemetry": (telemetry,),
-            "telemetry_provider": "NVML",
-            "telemetry_available": True,
-            "telemetry_note": "NVML available",
-        }
-    )
-    return trial.model_copy(
-        update={
-            "metrics": trial.metrics.model_copy(update={"ttft_ms": None}),
-            "resources": resources,
-        }
-    )
+    return make_real_trial()
 
 
 def _configure_real_inputs(app: AutoTunerApp) -> None:

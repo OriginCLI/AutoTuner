@@ -43,8 +43,8 @@ database path.
 Supply both inputs yourself:
 
 - an exact local GGUF file;
-- a standalone llama.cpp directory that contains `llama-bench` (or
-  `llama-bench.exe`). `llama-server` is optional.
+- a standalone llama.cpp directory that contains both `llama-bench` and `llama-server`
+  (or their `.exe` variants).
 
 AutoTuner does not bundle or download either input. Probe the runtime before launching
 the model:
@@ -53,8 +53,9 @@ the model:
 uv run autotune doctor --llama-dir C:\llama.cpp\build\bin\Release
 ```
 
-The probe must report JSON structured-output support. It may also report the runtime
-build and devices when that llama.cpp build exposes them.
+The probe must report `llama-bench` JSON structured-output support and discover
+`llama-server`. It may also report the runtime build and devices when that llama.cpp build
+exposes them.
 
 The baseline command refuses to launch unless you pass `--execute`:
 
@@ -73,22 +74,33 @@ uv run autotune baseline C:\models\model.gguf `
   --execute
 ```
 
-The command runs one fixed `short-chat-baseline-v1` workload with a recorded 4,096-token
-capacity requirement, 512 prompt tokens, 128 generated tokens, concurrency 1, and
-llama.cpp's native automatic settings. It records Trial 0 only; it does not optimize, search,
-or apply overrides. The benchmark performs at least three measured native repetitions and
-may stress CPU, GPU, and RAM.
+The command runs one fixed `short-chat-baseline-v1` workload with a 4,096-token capacity
+requirement, 512 prompt tokens, 128 generated tokens, concurrency 1, and llama.cpp's native
+automatic settings. It records Trial 0 only; it does not optimize, search, or apply overrides.
+The first phase performs at least three measured native `llama-bench` repetitions. The second
+phase starts a supervised loopback-only `llama-server`, applies the required context, waits for
+readiness, and streams one representative request. Both phases may stress CPU, GPU, and RAM.
 
-Current `llama-bench` allocates context independently for each native benchmark row from
-that row's prompt, generation, and depth values; it exposes no independent context-size flag
-for this two-row protocol. AutoTuner therefore records the 4,096-token requirement but does
-not claim that the 512-token prefill or 128-token decode microbenchmark allocated a 4,096-token
-context. See the [interface evidence](llama-bench-evidence.md).
+Current `llama-bench` allocates context independently for each native benchmark row from that
+row's prompt, generation, and depth values; it exposes no independent context-size flag for
+this two-row protocol. AutoTuner does not claim that those rows allocated the required context.
+Instead, the complementary server phase applies and validates the 4,096-token capacity. See
+the [interface evidence](llama-bench-evidence.md).
 
-Add `--json` for the complete `TrialRecord`. The human display labels TTFT and shared
-GPU-memory telemetry unavailable when this benchmark path cannot measure them. The
-SQLite journal retains terminal success, failure, invalidation, process, metric,
-statistics, identity, and telemetry evidence.
+Add `--json` for the complete `TrialRecord`. The human display separates benchmark and server
+status, required-context validation, request-boundary TTFT, local and non-local WDDM memory,
+RAM, temperature, and warnings. Unavailable evidence stays explicitly unavailable. The SQLite
+journal retains terminal success, failure, invalidation, both process records, server/native
+timings, metrics, statistics, identity, telemetry, and spill observations/diagnosis.
+
+The TTFT boundary is exactly request dispatch to the first generated-content SSE event. Native
+`llama-server` timing fields are stored separately from that external clock. The server-reported
+per-slot context comes from `/props`; the exact prompt length comes from `/tokenize`; and
+`ignore_eos` prevents a premature stop from masquerading as a full generation. Post-TTFT
+throughput counts the generated tokens after the first content token. A probable shared-memory
+spill requires corroborating target-server-PID local pressure, non-local growth from the initial
+sample, and a severe server-versus-benchmark decode slowdown; no single telemetry counter is
+treated as proof.
 
 In the TUI, enter the same model and runtime paths, optionally enter a database path, check
 the resource-use confirmation, and select **Run Real Baseline**. The real action stays
