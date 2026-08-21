@@ -1,0 +1,112 @@
+{
+  "$defs": {
+    "ParsedModelMetadata": {
+      "additionalProperties": false,
+      "description": "Safely parsed metadata from a supported model artifact.",
+      "properties": {
+        "architecture": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Architecture"
+        },
+        "format": {
+          "const": "gguf",
+          "title": "Format",
+          "type": "string"
+        },
+        "metadata_kv_count": {
+          "minimum": 0,
+          "title": "Metadata Kv Count",
+          "type": "integer"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "quantization": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Quantization"
+        },
+        "tensor_count": {
+          "minimum": 0,
+          "title": "Tensor Count",
+          "type": "integer"
+        },
+        "version": {
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "format",
+        "version",
+        "tensor_count",
+        "metadata_kv_count"
+      ],
+      "title": "ParsedModelMetadata",
+      "type": "object"
+    }
+  },
+  "$id": "https://local-ai-autotuner.org/schemas/model-artifact-identity.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Identity of one exact local model artifact.",
+  "properties": {
+    "metadata": {
+      "$ref": "#/$defs/ParsedModelMetadata"
+    },
+    "modified_at_ns": {
+      "minimum": 0,
+      "title": "Modified At Ns",
+      "type": "integer"
+    },
+    "path": {
+      "format": "path",
+      "title": "Path",
+      "type": "string"
+    },
+    "sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Sha256",
+      "type": "string"
+    },
+    "size_bytes": {
+      "minimum": 0,
+      "title": "Size Bytes",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "path",
+    "size_bytes",
+    "modified_at_ns",
+    "sha256",
+    "metadata"
+  ],
+  "title": "ModelArtifactIdentity",
+  "type": "object"
+}

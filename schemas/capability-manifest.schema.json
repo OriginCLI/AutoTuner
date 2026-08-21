@@ -1,0 +1,220 @@
+{
+  "$defs": {
+    "DependencyOperator": {
+      "description": "Supported dependency predicates for v0.1 manifests.",
+      "enum": [
+        "equals",
+        "not_equals",
+        "in"
+      ],
+      "title": "DependencyOperator",
+      "type": "string"
+    },
+    "JsonValue": {},
+    "TunableDependency": {
+      "additionalProperties": false,
+      "description": "Condition under which a tunable is supported.",
+      "properties": {
+        "field": {
+          "minLength": 1,
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "title": "Field",
+          "type": "string"
+        },
+        "operator": {
+          "$ref": "#/$defs/DependencyOperator"
+        },
+        "value": {
+          "$ref": "#/$defs/JsonValue"
+        }
+      },
+      "required": [
+        "field",
+        "operator",
+        "value"
+      ],
+      "title": "TunableDependency",
+      "type": "object"
+    },
+    "TunableScope": {
+      "description": "When a setting takes effect.",
+      "enum": [
+        "model_load",
+        "runtime",
+        "request",
+        "benchmark"
+      ],
+      "title": "TunableScope",
+      "type": "string"
+    },
+    "TunableSpec": {
+      "additionalProperties": false,
+      "description": "Structured metadata for one canonical tunable.",
+      "properties": {
+        "choices": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Choices",
+          "type": "array"
+        },
+        "default": {
+          "$ref": "#/$defs/JsonValue",
+          "default": null
+        },
+        "dependencies": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TunableDependency"
+          },
+          "title": "Dependencies",
+          "type": "array"
+        },
+        "maximum": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Maximum"
+        },
+        "minimum": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minimum"
+        },
+        "minimum_runtime_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minimum Runtime Version"
+        },
+        "name": {
+          "minLength": 1,
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "title": "Name",
+          "type": "string"
+        },
+        "output_quality_sensitive": {
+          "title": "Output Quality Sensitive",
+          "type": "boolean"
+        },
+        "performance_sensitive": {
+          "title": "Performance Sensitive",
+          "type": "boolean"
+        },
+        "platforms": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Platforms",
+          "type": "array"
+        },
+        "scope": {
+          "$ref": "#/$defs/TunableScope"
+        },
+        "type": {
+          "$ref": "#/$defs/TunableType"
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "scope",
+        "performance_sensitive",
+        "output_quality_sensitive"
+      ],
+      "title": "TunableSpec",
+      "type": "object"
+    },
+    "TunableType": {
+      "description": "Runtime-independent tunable value kinds.",
+      "enum": [
+        "integer",
+        "float",
+        "boolean",
+        "choice"
+      ],
+      "title": "TunableType",
+      "type": "string"
+    }
+  },
+  "$id": "https://local-ai-autotuner.org/schemas/capability-manifest.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Version-qualified capabilities exposed by a runner adapter.",
+  "properties": {
+    "adapter_name": {
+      "minLength": 1,
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "title": "Adapter Name",
+      "type": "string"
+    },
+    "commands": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Commands",
+      "type": "array"
+    },
+    "platforms": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Platforms",
+      "type": "array"
+    },
+    "runtime_name": {
+      "minLength": 1,
+      "title": "Runtime Name",
+      "type": "string"
+    },
+    "runtime_version": {
+      "minLength": 1,
+      "title": "Runtime Version",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": 1,
+      "minimum": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "tunables": {
+      "items": {
+        "$ref": "#/$defs/TunableSpec"
+      },
+      "title": "Tunables",
+      "type": "array"
+    }
+  },
+  "required": [
+    "adapter_name",
+    "runtime_name",
+    "runtime_version",
+    "commands",
+    "platforms",
+    "tunables"
+  ],
+  "title": "CapabilityManifest",
+  "type": "object"
+}

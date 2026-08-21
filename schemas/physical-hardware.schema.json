@@ -1,0 +1,125 @@
+{
+  "$defs": {
+    "CpuInfo": {
+      "additionalProperties": false,
+      "description": "Physical CPU facts relevant to repeatable measurements.",
+      "properties": {
+        "logical_cores": {
+          "exclusiveMinimum": 0,
+          "title": "Logical Cores",
+          "type": "integer"
+        },
+        "model": {
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "physical_cores": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Physical Cores"
+        }
+      },
+      "required": [
+        "model",
+        "logical_cores"
+      ],
+      "title": "CpuInfo",
+      "type": "object"
+    },
+    "GpuDevice": {
+      "additionalProperties": false,
+      "description": "One physical GPU visible to the host.",
+      "properties": {
+        "driver_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Driver Version"
+        },
+        "index": {
+          "minimum": 0,
+          "title": "Index",
+          "type": "integer"
+        },
+        "memory_total_bytes": {
+          "minimum": 0,
+          "title": "Memory Total Bytes",
+          "type": "integer"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "pci_bus_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pci Bus Id"
+        },
+        "vendor": {
+          "minLength": 1,
+          "title": "Vendor",
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "name",
+        "vendor",
+        "memory_total_bytes"
+      ],
+      "title": "GpuDevice",
+      "type": "object"
+    }
+  },
+  "$id": "https://local-ai-autotuner.org/schemas/physical-hardware.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Hardware snapshot used to qualify a trial result.",
+  "properties": {
+    "cpu": {
+      "$ref": "#/$defs/CpuInfo"
+    },
+    "gpus": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/GpuDevice"
+      },
+      "title": "Gpus",
+      "type": "array"
+    },
+    "memory_total_bytes": {
+      "exclusiveMinimum": 0,
+      "title": "Memory Total Bytes",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "cpu",
+    "memory_total_bytes"
+  ],
+  "title": "PhysicalHardware",
+  "type": "object"
+}

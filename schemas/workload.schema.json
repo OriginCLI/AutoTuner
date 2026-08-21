@@ -1,0 +1,78 @@
+{
+  "$defs": {
+    "CacheBehavior": {
+      "description": "Expected prompt-cache behavior during use.",
+      "enum": [
+        "disabled",
+        "reuse_prefix",
+        "persistent"
+      ],
+      "title": "CacheBehavior",
+      "type": "string"
+    },
+    "WorkloadKind": {
+      "description": "Initial workload families.",
+      "enum": [
+        "chat",
+        "coding",
+        "long_context"
+      ],
+      "title": "WorkloadKind",
+      "type": "string"
+    }
+  },
+  "$id": "https://local-ai-autotuner.org/schemas/workload.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Hard requirements and representative dimensions for an experiment.",
+  "properties": {
+    "cache_behavior": {
+      "$ref": "#/$defs/CacheBehavior"
+    },
+    "concurrency": {
+      "exclusiveMinimum": 0,
+      "title": "Concurrency",
+      "type": "integer"
+    },
+    "generation_tokens": {
+      "items": {
+        "type": "integer"
+      },
+      "minItems": 1,
+      "title": "Generation Tokens",
+      "type": "array"
+    },
+    "kind": {
+      "$ref": "#/$defs/WorkloadKind"
+    },
+    "name": {
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "representative_prompt_tokens": {
+      "items": {
+        "type": "integer"
+      },
+      "minItems": 1,
+      "title": "Representative Prompt Tokens",
+      "type": "array"
+    },
+    "required_context_tokens": {
+      "exclusiveMinimum": 0,
+      "title": "Required Context Tokens",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "name",
+    "kind",
+    "required_context_tokens",
+    "representative_prompt_tokens",
+    "generation_tokens",
+    "concurrency",
+    "cache_behavior"
+  ],
+  "title": "Workload",
+  "type": "object"
+}

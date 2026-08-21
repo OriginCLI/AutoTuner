@@ -1,0 +1,1190 @@
+{
+  "$defs": {
+    "BackendBuildInformation": {
+      "additionalProperties": false,
+      "description": "Build facts that can alter backend performance or capability.",
+      "properties": {
+        "build_id": {
+          "minLength": 1,
+          "title": "Build Id",
+          "type": "string"
+        },
+        "commit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Commit"
+        },
+        "compiler": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Compiler"
+        },
+        "features": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Features",
+          "type": "array"
+        }
+      },
+      "required": [
+        "build_id"
+      ],
+      "title": "BackendBuildInformation",
+      "type": "object"
+    },
+    "CacheBehavior": {
+      "description": "Expected prompt-cache behavior during use.",
+      "enum": [
+        "disabled",
+        "reuse_prefix",
+        "persistent"
+      ],
+      "title": "CacheBehavior",
+      "type": "string"
+    },
+    "CanonicalConfig": {
+      "additionalProperties": false,
+      "description": "Settings understood by AutoTuner rather than a runtime CLI.\n\n``None`` means that the runtime should retain its native automatic/default\nbehavior for that setting.",
+      "properties": {
+        "batch_size": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Batch Size"
+        },
+        "flash_attention": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Flash Attention"
+        },
+        "gpu_layers": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gpu Layers"
+        },
+        "micro_batch_size": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Micro Batch Size"
+        },
+        "threads": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Threads"
+        }
+      },
+      "title": "CanonicalConfig",
+      "type": "object"
+    },
+    "CpuInfo": {
+      "additionalProperties": false,
+      "description": "Physical CPU facts relevant to repeatable measurements.",
+      "properties": {
+        "logical_cores": {
+          "exclusiveMinimum": 0,
+          "title": "Logical Cores",
+          "type": "integer"
+        },
+        "model": {
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "physical_cores": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Physical Cores"
+        }
+      },
+      "required": [
+        "model",
+        "logical_cores"
+      ],
+      "title": "CpuInfo",
+      "type": "object"
+    },
+    "EnvironmentIdentity": {
+      "additionalProperties": false,
+      "description": "Software environment snapshot for a repeatable trial.",
+      "properties": {
+        "backend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BackendBuildInformation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "driver_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Driver Version"
+        },
+        "os": {
+          "$ref": "#/$defs/OperatingSystemIdentity"
+        },
+        "python_version": {
+          "minLength": 1,
+          "title": "Python Version",
+          "type": "string"
+        },
+        "runtime": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "os",
+        "python_version"
+      ],
+      "title": "EnvironmentIdentity",
+      "type": "object"
+    },
+    "FailureClassification": {
+      "description": "Stable failure classes suitable for persistence and analysis.",
+      "enum": [
+        "LOAD_FAILURE",
+        "GPU_OOM",
+        "SYSTEM_OOM",
+        "SHARED_MEMORY_SPILL",
+        "TIMEOUT",
+        "PROCESS_CRASH",
+        "HANG",
+        "DRIVER_RESET_SUSPECTED",
+        "INVALID_OUTPUT",
+        "THERMAL_INVALIDATION",
+        "MEASUREMENT_INVALID",
+        "CANCELLED"
+      ],
+      "title": "FailureClassification",
+      "type": "string"
+    },
+    "GpuDevice": {
+      "additionalProperties": false,
+      "description": "One physical GPU visible to the host.",
+      "properties": {
+        "driver_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Driver Version"
+        },
+        "index": {
+          "minimum": 0,
+          "title": "Index",
+          "type": "integer"
+        },
+        "memory_total_bytes": {
+          "minimum": 0,
+          "title": "Memory Total Bytes",
+          "type": "integer"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "pci_bus_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pci Bus Id"
+        },
+        "vendor": {
+          "minLength": 1,
+          "title": "Vendor",
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "name",
+        "vendor",
+        "memory_total_bytes"
+      ],
+      "title": "GpuDevice",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "MeasurementStatistics": {
+      "additionalProperties": false,
+      "description": "Aggregate baseline statistics and explicit instability evidence.",
+      "properties": {
+        "decode": {
+          "$ref": "#/$defs/MetricDistribution"
+        },
+        "instability_reasons": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Instability Reasons",
+          "type": "array"
+        },
+        "prefill": {
+          "$ref": "#/$defs/MetricDistribution"
+        },
+        "unstable": {
+          "default": false,
+          "title": "Unstable",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "prefill",
+        "decode"
+      ],
+      "title": "MeasurementStatistics",
+      "type": "object"
+    },
+    "MetricDistribution": {
+      "additionalProperties": false,
+      "description": "Aggregate distribution for one positive throughput metric.",
+      "properties": {
+        "iqr": {
+          "minimum": 0,
+          "title": "Iqr",
+          "type": "number"
+        },
+        "maximum": {
+          "exclusiveMinimum": 0,
+          "title": "Maximum",
+          "type": "number"
+        },
+        "mean": {
+          "exclusiveMinimum": 0,
+          "title": "Mean",
+          "type": "number"
+        },
+        "median": {
+          "exclusiveMinimum": 0,
+          "title": "Median",
+          "type": "number"
+        },
+        "minimum": {
+          "exclusiveMinimum": 0,
+          "title": "Minimum",
+          "type": "number"
+        }
+      },
+      "required": [
+        "mean",
+        "median",
+        "iqr",
+        "minimum",
+        "maximum"
+      ],
+      "title": "MetricDistribution",
+      "type": "object"
+    },
+    "ModelArtifactIdentity": {
+      "additionalProperties": false,
+      "description": "Identity of one exact local model artifact.",
+      "properties": {
+        "metadata": {
+          "$ref": "#/$defs/ParsedModelMetadata"
+        },
+        "modified_at_ns": {
+          "minimum": 0,
+          "title": "Modified At Ns",
+          "type": "integer"
+        },
+        "path": {
+          "format": "path",
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "size_bytes": {
+          "minimum": 0,
+          "title": "Size Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "size_bytes",
+        "modified_at_ns",
+        "sha256",
+        "metadata"
+      ],
+      "title": "ModelArtifactIdentity",
+      "type": "object"
+    },
+    "OperatingSystemIdentity": {
+      "additionalProperties": false,
+      "description": "Operating-system identity captured for a trial.",
+      "properties": {
+        "machine": {
+          "minLength": 1,
+          "title": "Machine",
+          "type": "string"
+        },
+        "release": {
+          "minLength": 1,
+          "title": "Release",
+          "type": "string"
+        },
+        "system": {
+          "minLength": 1,
+          "title": "System",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "system",
+        "release",
+        "version",
+        "machine"
+      ],
+      "title": "OperatingSystemIdentity",
+      "type": "object"
+    },
+    "ParsedModelMetadata": {
+      "additionalProperties": false,
+      "description": "Safely parsed metadata from a supported model artifact.",
+      "properties": {
+        "architecture": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Architecture"
+        },
+        "format": {
+          "const": "gguf",
+          "title": "Format",
+          "type": "string"
+        },
+        "metadata_kv_count": {
+          "minimum": 0,
+          "title": "Metadata Kv Count",
+          "type": "integer"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "quantization": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Quantization"
+        },
+        "tensor_count": {
+          "minimum": 0,
+          "title": "Tensor Count",
+          "type": "integer"
+        },
+        "version": {
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "format",
+        "version",
+        "tensor_count",
+        "metadata_kv_count"
+      ],
+      "title": "ParsedModelMetadata",
+      "type": "object"
+    },
+    "PerformanceMetrics": {
+      "additionalProperties": false,
+      "description": "Normalized inference measurements.",
+      "properties": {
+        "decode_tokens_per_second": {
+          "exclusiveMinimum": 0,
+          "title": "Decode Tokens Per Second",
+          "type": "number"
+        },
+        "prefill_tokens_per_second": {
+          "exclusiveMinimum": 0,
+          "title": "Prefill Tokens Per Second",
+          "type": "number"
+        },
+        "ttft_ms": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ttft Ms"
+        }
+      },
+      "required": [
+        "decode_tokens_per_second",
+        "prefill_tokens_per_second"
+      ],
+      "title": "PerformanceMetrics",
+      "type": "object"
+    },
+    "PhysicalHardware": {
+      "additionalProperties": false,
+      "description": "Hardware snapshot used to qualify a trial result.",
+      "properties": {
+        "cpu": {
+          "$ref": "#/$defs/CpuInfo"
+        },
+        "gpus": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/GpuDevice"
+          },
+          "title": "Gpus",
+          "type": "array"
+        },
+        "memory_total_bytes": {
+          "exclusiveMinimum": 0,
+          "title": "Memory Total Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "cpu",
+        "memory_total_bytes"
+      ],
+      "title": "PhysicalHardware",
+      "type": "object"
+    },
+    "ProcessEvidence": {
+      "additionalProperties": false,
+      "description": "Bounded, shell-free child-process evidence retained by the journal.",
+      "properties": {
+        "arguments": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Arguments",
+          "type": "array"
+        },
+        "duration_seconds": {
+          "minimum": 0,
+          "title": "Duration Seconds",
+          "type": "number"
+        },
+        "exit_code": {
+          "title": "Exit Code",
+          "type": "integer"
+        },
+        "output_limited": {
+          "default": false,
+          "title": "Output Limited",
+          "type": "boolean"
+        },
+        "pid": {
+          "exclusiveMinimum": 0,
+          "title": "Pid",
+          "type": "integer"
+        },
+        "pipe_drain_timed_out": {
+          "default": false,
+          "title": "Pipe Drain Timed Out",
+          "type": "boolean"
+        },
+        "stderr": {
+          "title": "Stderr",
+          "type": "string"
+        },
+        "stdout": {
+          "title": "Stdout",
+          "type": "string"
+        },
+        "timed_out": {
+          "default": false,
+          "title": "Timed Out",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "arguments",
+        "pid",
+        "exit_code",
+        "stdout",
+        "stderr",
+        "duration_seconds"
+      ],
+      "title": "ProcessEvidence",
+      "type": "object"
+    },
+    "ResourceUsage": {
+      "additionalProperties": false,
+      "description": "Peak resource use and raw normalized telemetry for a trial.",
+      "properties": {
+        "peak_ram_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Peak Ram Bytes"
+        },
+        "peak_vram_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Peak Vram Bytes"
+        },
+        "shared_gpu_memory_available": {
+          "default": false,
+          "title": "Shared Gpu Memory Available",
+          "type": "boolean"
+        },
+        "telemetry": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TelemetrySample"
+          },
+          "title": "Telemetry",
+          "type": "array"
+        },
+        "telemetry_available": {
+          "default": false,
+          "title": "Telemetry Available",
+          "type": "boolean"
+        },
+        "telemetry_note": {
+          "default": "telemetry was not recorded",
+          "minLength": 1,
+          "title": "Telemetry Note",
+          "type": "string"
+        },
+        "telemetry_provider": {
+          "default": "unknown",
+          "minLength": 1,
+          "title": "Telemetry Provider",
+          "type": "string"
+        }
+      },
+      "title": "ResourceUsage",
+      "type": "object"
+    },
+    "RuntimeIdentity": {
+      "additionalProperties": false,
+      "description": "Exact inference runtime executable identity.",
+      "properties": {
+        "executable_path": {
+          "format": "path",
+          "title": "Executable Path",
+          "type": "string"
+        },
+        "executable_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Executable Sha256",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "executable_path",
+        "executable_sha256"
+      ],
+      "title": "RuntimeIdentity",
+      "type": "object"
+    },
+    "TelemetrySample": {
+      "additionalProperties": false,
+      "description": "One normalized resource sample captured during a trial.",
+      "properties": {
+        "gpu_index": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gpu Index"
+        },
+        "gpu_memory_used_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gpu Memory Used Bytes"
+        },
+        "gpu_utilization_percent": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gpu Utilization Percent"
+        },
+        "graphics_clock_mhz": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Graphics Clock Mhz"
+        },
+        "memory_clock_mhz": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Memory Clock Mhz"
+        },
+        "power_watts": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Power Watts"
+        },
+        "process_rss_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Process Rss Bytes"
+        },
+        "shared_memory_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Shared Memory Bytes"
+        },
+        "system_ram_used_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "System Ram Used Bytes"
+        },
+        "temperature_c": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Temperature C"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        }
+      },
+      "required": [
+        "timestamp"
+      ],
+      "title": "TelemetrySample",
+      "type": "object"
+    },
+    "TrialFailure": {
+      "additionalProperties": false,
+      "description": "Classified terminal failure with preserved process evidence.",
+      "properties": {
+        "classification": {
+          "$ref": "#/$defs/FailureClassification"
+        },
+        "details": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Details",
+          "type": "object"
+        },
+        "exit_code": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Exit Code"
+        },
+        "message": {
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "classification",
+        "message"
+      ],
+      "title": "TrialFailure",
+      "type": "object"
+    },
+    "TrialStatus": {
+      "description": "Persistent trial lifecycle states.",
+      "enum": [
+        "PENDING",
+        "RUNNING",
+        "SUCCEEDED",
+        "FAILED",
+        "INVALIDATED"
+      ],
+      "title": "TrialStatus",
+      "type": "string"
+    },
+    "UserPreference": {
+      "description": "How a user selects among configurations that meet the workload.",
+      "enum": [
+        "balanced",
+        "throughput",
+        "lowest_latency",
+        "low_memory"
+      ],
+      "title": "UserPreference",
+      "type": "string"
+    },
+    "Workload": {
+      "additionalProperties": false,
+      "description": "Hard requirements and representative dimensions for an experiment.",
+      "properties": {
+        "cache_behavior": {
+          "$ref": "#/$defs/CacheBehavior"
+        },
+        "concurrency": {
+          "exclusiveMinimum": 0,
+          "title": "Concurrency",
+          "type": "integer"
+        },
+        "generation_tokens": {
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 1,
+          "title": "Generation Tokens",
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/$defs/WorkloadKind"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "representative_prompt_tokens": {
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 1,
+          "title": "Representative Prompt Tokens",
+          "type": "array"
+        },
+        "required_context_tokens": {
+          "exclusiveMinimum": 0,
+          "title": "Required Context Tokens",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "required_context_tokens",
+        "representative_prompt_tokens",
+        "generation_tokens",
+        "concurrency",
+        "cache_behavior"
+      ],
+      "title": "Workload",
+      "type": "object"
+    },
+    "WorkloadKind": {
+      "description": "Initial workload families.",
+      "enum": [
+        "chat",
+        "coding",
+        "long_context"
+      ],
+      "title": "WorkloadKind",
+      "type": "string"
+    }
+  },
+  "$id": "https://local-ai-autotuner.org/schemas/trial-record.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Complete immutable snapshot for one attempted configuration.",
+  "properties": {
+    "benchmark_version": {
+      "minLength": 1,
+      "title": "Benchmark Version",
+      "type": "string"
+    },
+    "canonical_config": {
+      "$ref": "#/$defs/CanonicalConfig"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "environment": {
+      "$ref": "#/$defs/EnvironmentIdentity"
+    },
+    "experiment_id": {
+      "format": "uuid",
+      "title": "Experiment Id",
+      "type": "string"
+    },
+    "failure": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TrialFailure"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "finished_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Finished At"
+    },
+    "hardware": {
+      "$ref": "#/$defs/PhysicalHardware"
+    },
+    "is_baseline": {
+      "title": "Is Baseline",
+      "type": "boolean"
+    },
+    "metrics": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PerformanceMetrics"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "model": {
+      "$ref": "#/$defs/ModelArtifactIdentity"
+    },
+    "native_config": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "title": "Native Config",
+      "type": "object"
+    },
+    "preference": {
+      "$ref": "#/$defs/UserPreference"
+    },
+    "process": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProcessEvidence"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "repetition_metrics": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/PerformanceMetrics"
+      },
+      "title": "Repetition Metrics",
+      "type": "array"
+    },
+    "repetitions": {
+      "exclusiveMinimum": 0,
+      "title": "Repetitions",
+      "type": "integer"
+    },
+    "resources": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ResourceUsage"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "schema_version": {
+      "default": 1,
+      "minimum": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "sequence_number": {
+      "minimum": 0,
+      "title": "Sequence Number",
+      "type": "integer"
+    },
+    "started_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Started At"
+    },
+    "statistics": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MeasurementStatistics"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "status": {
+      "$ref": "#/$defs/TrialStatus",
+      "default": "PENDING"
+    },
+    "trial_id": {
+      "format": "uuid",
+      "title": "Trial Id",
+      "type": "string"
+    },
+    "workload": {
+      "$ref": "#/$defs/Workload"
+    }
+  },
+  "required": [
+    "trial_id",
+    "experiment_id",
+    "sequence_number",
+    "is_baseline",
+    "canonical_config",
+    "native_config",
+    "repetitions",
+    "model",
+    "hardware",
+    "environment",
+    "workload",
+    "preference",
+    "benchmark_version",
+    "created_at"
+  ],
+  "title": "TrialRecord",
+  "type": "object"
+}
